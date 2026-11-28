@@ -209,7 +209,7 @@ function runCursorReadoutVerification(): void {
     assert.equal(readout.isWithinCoverage, false, `Point (${x}, ${y}) must be outside coverage`);
     assert.equal(readout.terrainElevationMslM, null, `Point (${x}, ${y}) elevation must be null`);
     assert.equal(readout.terrainElevationFormatted, 'N/A', `Point (${x}, ${y}) elevation string must be 'N/A'`);
-    assert.ok(readout.hudLabel.includes('TERRAIN MSL N/A (Outside DEM)'));
+    assert.ok(readout.hudLabel.includes('TERRAIN MSL Out of DEM'));
     assert.ok(readout.tooltipText.includes('N/A (Outside DEM Coverage)'));
 
     // Check that coordinates still unproject faithfully without clamping
@@ -349,7 +349,7 @@ function runCursorReadoutVerification(): void {
     isWithinCoverage: (px, py) => terrain.isWithinDemCoverage(px, py),
   });
   const outOfCoverageHtml = renderCursorHudHtml(outOfCoverageReadout);
-  assert.ok(outOfCoverageHtml.includes('N/A (Outside DEM)'), 'HTML must highlight out-of-coverage DEM state');
+  assert.ok(outOfCoverageHtml.includes('Out of DEM'), 'HTML must highlight out-of-coverage DEM state');
   console.log('  -> PASS: HTML overlay markup and hover tooltips format cleanly across all states.');
 
   console.log('\n================================================================================');

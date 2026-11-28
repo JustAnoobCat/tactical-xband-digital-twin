@@ -19,10 +19,11 @@ import type { BiomeId } from '../core/biomePhysics';
 import { BIOME_DEM_METADATA } from '../core/terrain';
 import type { RadarViewport } from './controllers/radar2dRenderer';
 import {
-  drawOfflineWorldBasemapOnCanvas,
   getCachedOfflineWorldBasemap,
   loadOfflineWorldBasemap,
   type OfflinePmtilesArchiveLike,
+  type OfflineWorldBasemapData,
+  type OfflineWorldViewportLike,
 } from '../core/offlineWorldBasemap';
 
 export interface SectorTheaterTarget {
@@ -580,6 +581,316 @@ export function computeOverzoomTilePlan(
   };
 }
 
+/**
+ * Pure, zero-allocation-per-pixel 3x3 Contrast-Adaptive Sharpening (AMD FidelityFX CAS-inspired).
+ * Computes local min/max luminance across 4-connected cross neighbors to adapt sharpening weight
+ * and strictly clamps RGB channels to local neighborhood bounds [min, max] in [0, 255] to prevent
+ * haloing/ringing overshoot while preserving alpha identically and leaving flat regions unchanged.
+ */
+export function applyContrastAdaptiveSharpenRgba(
+  src: Uint8ClampedArray,
+  dst: Uint8ClampedArray,
+  width: number,
+  height: number,
+  strength: number
+): void {
+  const w = Math.floor(width);
+  const h = Math.floor(height);
+  if (w <= 0 || h <= 0) return;
+  const totalPixels = w * h;
+  const requiredBytes = totalPixels * 4;
+  if (src.length < requiredBytes || dst.length < requiredBytes) return;
+
+  const s = Number.isFinite(strength) ? Math.max(0, Math.min(1, strength)) : 0;
+  if (s <= 0) {
+    dst.set(src.subarray(0, requiredBytes));
+    return;
+  }
+
+  for (let y = 0; y < h; y++) {
+    const yPrev = y > 0 ? y - 1 : 0;
+    const yNext = y < h - 1 ? y + 1 : h - 1;
+    const rowOff = y * w;
+    const rowPrevOff = yPrev * w;
+    const rowNextOff = yNext * w;
+
+    for (let x = 0; x < w; x++) {
+      const xPrev = x > 0 ? x - 1 : 0;
+      const xNext = x < w - 1 ? x + 1 : w - 1;
+
+      const pC = (rowOff + x) << 2;
+      const pN = (rowPrevOff + x) << 2;
+      const pS = (rowNextOff + x) << 2;
+      const pW = (rowOff + xPrev) << 2;
+      const pE = (rowOff + xNext) << 2;
+
+      const rC = src[pC];
+      const gC = src[pC + 1];
+      const bC = src[pC + 2];
+      const aC = src[pC + 3];
+
+      const rN = src[pN];
+      const gN = src[pN + 1];
+      const bN = src[pN + 2];
+
+      const rS = src[pS];
+      const gS = src[pS + 1];
+      const bS = src[pS + 2];
+
+      const rW = src[pW];
+      const gW = src[pW + 1];
+      const bW = src[pW + 2];
+
+      const rE = src[pE];
+      const gE = src[pE + 1];
+      const bE = src[pE + 2];
+
+      let rMin = rC;
+      let rMax = rC;
+      if (rN < rMin) rMin = rN; else if (rN > rMax) rMax = rN;
+      if (rS < rMin) rMin = rS; else if (rS > rMax) rMax = rS;
+      if (rW < rMin) rMin = rW; else if (rW > rMax) rMax = rW;
+      if (rE < rMin) rMin = rE; else if (rE > rMax) rMax = rE;
+
+      let gMin = gC;
+      let gMax = gC;
+      if (gN < gMin) gMin = gN; else if (gN > gMax) gMax = gN;
+      if (gS < gMin) gMin = gS; else if (gS > gMax) gMax = gS;
+      if (gW < gMin) gMin = gW; else if (gW > gMax) gMax = gW;
+      if (gE < gMin) gMin = gE; else if (gE > gMax) gMax = gE;
+
+      let bMin = bC;
+      let bMax = bC;
+      if (bN < bMin) bMin = bN; else if (bN > bMax) bMax = bN;
+      if (bS < bMin) bMin = bS; else if (bS > bMax) bMax = bS;
+      if (bW < bMin) bMin = bW; else if (bW > bMax) bMax = bW;
+      if (bE < bMin) bMin = bE; else if (bE > bMax) bMax = bE;
+
+      // Exact bit-identity on uniform flat regions (zero noise amplification)
+      if (rMin === rMax && gMin === gMax && bMin === bMax) {
+        dst[pC] = rC;
+        dst[pC + 1] = gC;
+        dst[pC + 2] = bC;
+        dst[pC + 3] = aC;
+        continue;
+      }
+
+      // Compute 4-connected luminance extrema to adapt CAS sharpening weight
+      const lC = 0.299 * rC + 0.587 * gC + 0.114 * bC;
+      const lN = 0.299 * rN + 0.587 * gN + 0.114 * bN;
+      const lS = 0.299 * rS + 0.587 * gS + 0.114 * bS;
+      const lW = 0.299 * rW + 0.587 * gW + 0.114 * bW;
+      const lE = 0.299 * rE + 0.587 * gE + 0.114 * bE;
+
+      let lMin = lC;
+      let lMax = lC;
+      if (lN < lMin) lMin = lN; else if (lN > lMax) lMax = lN;
+      if (lS < lMin) lMin = lS; else if (lS > lMax) lMax = lS;
+      if (lW < lMin) lMin = lW; else if (lW > lMax) lMax = lW;
+      if (lE < lMin) lMin = lE; else if (lE > lMax) lMax = lE;
+
+      if (lMax <= 0) {
+        dst[pC] = rC;
+        dst[pC + 1] = gC;
+        dst[pC + 2] = bC;
+        dst[pC + 3] = aC;
+        continue;
+      }
+
+      const dMin = lMin + 16.0;
+      const dMax = 255.0 - lMax + 16.0;
+      const amp = Math.sqrt(Math.max(0.0, Math.min(dMin, dMax)) / (lMax + 16.0));
+      // Negative cross weight in [-0.22, 0] ensures denom = 1 + 4*weight >= 0.12 > 0
+      const weight = -0.22 * s * amp;
+      const invDenom = 1.0 / (1.0 + 4.0 * weight);
+
+      const rSharp = Math.round(((rN + rS + rW + rE) * weight + rC) * invDenom);
+      const gSharp = Math.round(((gN + gS + gW + gE) * weight + gC) * invDenom);
+      const bSharp = Math.round(((bN + bS + bW + bE) * weight + bC) * invDenom);
+
+      dst[pC] = rSharp < rMin ? rMin : rSharp > rMax ? rMax : rSharp;
+      dst[pC + 1] = gSharp < gMin ? gMin : gSharp > gMax ? gMax : gSharp;
+      dst[pC + 2] = bSharp < bMin ? bMin : bSharp > bMax ? bMax : bSharp;
+      dst[pC + 3] = aC;
+    }
+  }
+}
+
+function drawEnhancedOfflineWorldBasemap(
+  ctx: CanvasRenderingContext2D,
+  viewport: OfflineWorldViewportLike,
+  origin: { latDeg: number; lonDeg: number },
+  data: OfflineWorldBasemapData
+): number {
+  const w = viewport.width;
+  const h = viewport.height;
+  if (w <= 0 || h <= 0) return 0;
+
+  const validRange = Math.max(10, Number.isFinite(viewport.rangeM) ? viewport.rangeM : 35_000);
+  const centerX = w / 2;
+  const centerY = h / 2;
+  const scale = (Math.min(centerX, centerY) * 0.94) / validRange;
+  if (!Number.isFinite(scale) || scale <= 0) return 0;
+
+  const panX = viewport.panOffsetX_m ?? 0;
+  const panY = viewport.panOffsetY_m ?? 0;
+  const mPerDegLon = resolveMetersPerDegLon(origin.latDeg);
+
+  const minXM = panX - centerX / scale;
+  const maxXM = panX + centerX / scale;
+  const minYM = panY - centerY / scale;
+  const maxYM = panY + centerY / scale;
+  const minLon = origin.lonDeg + minXM / mPerDegLon;
+  const maxLon = origin.lonDeg + maxXM / mPerDegLon;
+  const minLat = origin.latDeg + minYM / METERS_PER_DEG_LAT;
+  const maxLat = origin.latDeg + maxYM / METERS_PER_DEG_LAT;
+
+  const projectX = (lon: number): number =>
+    centerX + ((lon - origin.lonDeg) * mPerDegLon - panX) * scale;
+  const projectY = (lat: number): number =>
+    centerY - ((lat - origin.latDeg) * METERS_PER_DEG_LAT - panY) * scale;
+
+  ctx.save();
+  // Deep ocean background (#050d1a)
+  ctx.fillStyle = '#050d1a';
+  ctx.fillRect(0, 0, w, h);
+
+  // Faint lat/lon graticule lines every 15 deg (sub) / 30 deg (major)
+  const gratMinLon = Math.max(-180, Math.floor(minLon / 15) * 15);
+  const gratMaxLon = Math.min(180, Math.ceil(maxLon / 15) * 15);
+  const gratMinLat = Math.max(-75, Math.floor(minLat / 15) * 15);
+  const gratMaxLat = Math.min(75, Math.ceil(maxLat / 15) * 15);
+  const yTop = projectY(85);
+  const yBot = projectY(-85);
+  const xWest = projectX(-180);
+  const xEast = projectX(180);
+
+  for (let lon = gratMinLon; lon <= gratMaxLon; lon += 15) {
+    const sx = projectX(lon);
+    if (sx < -2 || sx > w + 2) continue;
+    const isMajor = lon % 30 === 0;
+    ctx.strokeStyle = isMajor ? 'rgba(59, 85, 120, 0.24)' : 'rgba(59, 85, 120, 0.11)';
+    ctx.lineWidth = isMajor ? 0.9 : 0.6;
+    ctx.beginPath();
+    ctx.moveTo(sx, Math.max(0, yTop));
+    ctx.lineTo(sx, Math.min(h, yBot));
+    ctx.stroke();
+  }
+  for (let lat = gratMinLat; lat <= gratMaxLat; lat += 15) {
+    const sy = projectY(lat);
+    if (sy < -2 || sy > h + 2) continue;
+    const isMajor = lat % 30 === 0;
+    ctx.strokeStyle = isMajor ? 'rgba(59, 85, 120, 0.24)' : 'rgba(59, 85, 120, 0.11)';
+    ctx.lineWidth = isMajor ? 0.9 : 0.6;
+    ctx.beginPath();
+    ctx.moveTo(Math.max(0, xWest), sy);
+    ctx.lineTo(Math.min(w, xEast), sy);
+    ctx.stroke();
+  }
+
+  let drawnFeatures = 0;
+
+  // High-contrast landmass polygons (#142033) + crisp coastlines (#3b5578, 1.2px)
+  ctx.fillStyle = '#142033';
+  ctx.strokeStyle = '#3b5578';
+  ctx.lineWidth = 1.2;
+  ctx.lineJoin = 'round';
+  for (let i = 0; i < data.landPolygons.length; i++) {
+    const poly = data.landPolygons[i];
+    if (
+      poly.maxLon < minLon ||
+      poly.minLon > maxLon ||
+      poly.maxLat < minLat ||
+      poly.minLat > maxLat
+    ) {
+      continue;
+    }
+    ctx.beginPath();
+    for (let r = 0; r < poly.rings.length; r++) {
+      const ring = poly.rings[r];
+      for (let p = 0; p < ring.length; p++) {
+        const sx = projectX(ring[p][0]);
+        const sy = projectY(ring[p][1]);
+        if (p === 0) ctx.moveTo(sx, sy);
+        else ctx.lineTo(sx, sy);
+      }
+      ctx.closePath();
+    }
+    ctx.fill();
+    ctx.stroke();
+    drawnFeatures++;
+  }
+
+  // Country borders (#475569, 0.8px)
+  ctx.strokeStyle = '#475569';
+  ctx.lineWidth = 0.8;
+  if (typeof ctx.setLineDash === 'function') {
+    ctx.setLineDash([4, 3]);
+  }
+  for (let i = 0; i < data.borders.length; i++) {
+    const border = data.borders[i];
+    if (
+      border.maxLon < minLon ||
+      border.minLon > maxLon ||
+      border.maxLat < minLat ||
+      border.minLat > maxLat
+    ) {
+      continue;
+    }
+    ctx.beginPath();
+    for (let p = 0; p < border.coords.length; p++) {
+      const sx = projectX(border.coords[p][0]);
+      const sy = projectY(border.coords[p][1]);
+      if (p === 0) ctx.moveTo(sx, sy);
+      else ctx.lineTo(sx, sy);
+    }
+    ctx.stroke();
+    drawnFeatures++;
+  }
+  if (typeof ctx.setLineDash === 'function') {
+    ctx.setLineDash([]);
+  }
+
+  // Strategic reference cities with label collision culling
+  const placedLabels: Array<{ x: number; y: number }> = [];
+  ctx.font = '500 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  for (let i = 0; i < data.cities.length; i++) {
+    const city = data.cities[i];
+    if (city.lon < minLon || city.lon > maxLon || city.lat < minLat || city.lat > maxLat) {
+      continue;
+    }
+    const sx = projectX(city.lon);
+    const sy = projectY(city.lat);
+    if (sx < -40 || sx > w + 40 || sy < -20 || sy > h + 20) continue;
+
+    let overlaps = false;
+    for (let j = 0; j < placedLabels.length; j++) {
+      if (Math.abs(placedLabels[j].x - sx) < 68 && Math.abs(placedLabels[j].y - sy) < 16) {
+        overlaps = true;
+        break;
+      }
+    }
+    if (overlaps) continue;
+    placedLabels.push({ x: sx, y: sy });
+
+    ctx.fillStyle = '#38bdf8';
+    ctx.beginPath();
+    ctx.arc(sx, sy, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (city.name) {
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillText(city.name, sx + 5, sy);
+    }
+    drawnFeatures++;
+  }
+
+  ctx.restore();
+  return drawnFeatures;
+}
+
 export interface WorldTileLayerOptions {
   readonly tileUrlTemplate?: string;
   readonly renderMode?: WorldTileRenderMode;
@@ -614,6 +925,9 @@ export class WorldTileLayer {
   private offlinePmtilesArchive: OfflinePmtilesArchiveLike | null = null;
   private offlinePmtilesMaxZoom: number | null = null;
   private offlineBasemapLoadStarted = false;
+  private overzoomScratchCanvas: HTMLCanvasElement | null = null;
+  private overzoomScratchCtx: CanvasRenderingContext2D | null = null;
+  private overzoomDstImageData: ImageData | null = null;
 
   constructor(options: WorldTileLayerOptions = {}) {
     this.renderMode = options.renderMode ?? 'radar-terrarium';
@@ -652,7 +966,21 @@ export class WorldTileLayer {
   }
 
   public setAirGapOfflineOnly(enabled: boolean | undefined): void {
+    const prev = this.isAirGapOfflineOnly();
     this.airGapOfflineOnlyOption = enabled;
+    const next = this.isAirGapOfflineOnly();
+    if (prev !== next) {
+      this.loadGeneration++;
+      if (!next) {
+        // Clear stale error entries so live Esri/Terrarium tiles fetch cleanly when online
+        for (const [key, entry] of this.cache.entries()) {
+          if (entry.status === 'error') {
+            this.releaseEntryMemory(entry);
+            this.cache.delete(key);
+          }
+        }
+      }
+    }
   }
 
   public isExternalTilesAllowed(): boolean {
@@ -927,7 +1255,7 @@ export class WorldTileLayer {
     if (!hasPmtiles && !canFetchExternal) {
       const cachedOffline = getCachedOfflineWorldBasemap();
       if (cachedOffline) {
-        return drawOfflineWorldBasemapOnCanvas(
+        return drawEnhancedOfflineWorldBasemap(
           ctx,
           viewport,
           { latDeg: this.originLatDeg, lonDeg: this.originLonDeg },
@@ -1088,26 +1416,36 @@ export class WorldTileLayer {
       }
 
       if (entry && entry.status === 'loaded' && entry.width > 0) {
+        const activeMaxNativeZoom = this.getActiveNativeMaxZoom();
         if (plan.fetchZ < tile.z) {
           const crop = computeOverzoomTilePlan(
             tile.z,
             tile.tx,
             tile.ty,
-            this.maxNativeZoom,
+            activeMaxNativeZoom,
             entry.width,
             entry.height || entry.width
           );
-          ctx.drawImage(
+          const sharpened = this.drawOverzoomSharpenedTile(
+            ctx,
             entry.source,
-            crop.sx,
-            crop.sy,
-            crop.sw,
-            crop.sh,
-            tile.dx,
-            tile.dy,
-            tile.dw + 0.75,
-            tile.dh + 0.75
+            crop,
+            tile,
+            activeMaxNativeZoom
           );
+          if (!sharpened) {
+            ctx.drawImage(
+              entry.source,
+              crop.sx,
+              crop.sy,
+              crop.sw,
+              crop.sh,
+              tile.dx,
+              tile.dy,
+              tile.dw + 0.75,
+              tile.dh + 0.75
+            );
+          }
         } else {
           ctx.drawImage(entry.source, tile.dx, tile.dy, tile.dw + 0.75, tile.dh + 0.75);
         }
@@ -1119,5 +1457,82 @@ export class WorldTileLayer {
 
     ctx.restore();
     return drawnCount;
+  }
+
+  private drawOverzoomSharpenedTile(
+    ctx: CanvasRenderingContext2D,
+    source: HTMLCanvasElement | HTMLImageElement | ImageBitmap,
+    crop: OverzoomTilePlan,
+    tile: VisibleWorldTile,
+    maxNativeZoom: number
+  ): boolean {
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+      return false;
+    }
+    const isDomDrawable =
+      (typeof HTMLCanvasElement !== 'undefined' && source instanceof HTMLCanvasElement) ||
+      (typeof HTMLImageElement !== 'undefined' && source instanceof HTMLImageElement) ||
+      (typeof ImageBitmap !== 'undefined' && source instanceof ImageBitmap);
+    if (!isDomDrawable) {
+      return false;
+    }
+
+    try {
+      const SCRATCH_SIZE = 256;
+      if (!this.overzoomScratchCanvas) {
+        this.overzoomScratchCanvas = document.createElement('canvas');
+        this.overzoomScratchCanvas.width = SCRATCH_SIZE;
+        this.overzoomScratchCanvas.height = SCRATCH_SIZE;
+        this.overzoomScratchCtx = this.overzoomScratchCanvas.getContext('2d', {
+          willReadFrequently: true,
+        });
+      }
+      const sCtx = this.overzoomScratchCtx;
+      if (!this.overzoomScratchCanvas || !sCtx) return false;
+
+      if (!this.overzoomDstImageData) {
+        this.overzoomDstImageData = sCtx.createImageData(SCRATCH_SIZE, SCRATCH_SIZE);
+      }
+
+      sCtx.clearRect(0, 0, SCRATCH_SIZE, SCRATCH_SIZE);
+      sCtx.imageSmoothingEnabled = true;
+      sCtx.imageSmoothingQuality = 'high';
+      sCtx.drawImage(
+        source,
+        crop.sx,
+        crop.sy,
+        crop.sw,
+        crop.sh,
+        0,
+        0,
+        SCRATCH_SIZE,
+        SCRATCH_SIZE
+      );
+
+      const srcImgData = sCtx.getImageData(0, 0, SCRATCH_SIZE, SCRATCH_SIZE);
+      const strength = Math.max(0.2, Math.min(0.75, (tile.z - maxNativeZoom) * 0.22));
+      applyContrastAdaptiveSharpenRgba(
+        srcImgData.data,
+        this.overzoomDstImageData.data,
+        SCRATCH_SIZE,
+        SCRATCH_SIZE,
+        strength
+      );
+      sCtx.putImageData(this.overzoomDstImageData, 0, 0);
+      ctx.drawImage(
+        this.overzoomScratchCanvas,
+        0,
+        0,
+        SCRATCH_SIZE,
+        SCRATCH_SIZE,
+        tile.dx,
+        tile.dy,
+        tile.dw + 0.75,
+        tile.dh + 0.75
+      );
+      return true;
+    } catch {
+      return false;
+    }
   }
 }

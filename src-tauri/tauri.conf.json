@@ -23,7 +23,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' tauri: asset: http://tauri.localhost https://tauri.localhost; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob: xband-tile: asset: http://xband-tile.localhost https://xband-tile.localhost; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self' data: blob: xband-tile: http://xband-tile.localhost https://xband-tile.localhost; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      "csp": "default-src 'self' tauri: asset: http://tauri.localhost https://tauri.localhost; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob: xband-tile: asset: http://xband-tile.localhost https://xband-tile.localhost https://server.arcgisonline.com https://s3.amazonaws.com; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self' data: blob: xband-tile: http://xband-tile.localhost https://xband-tile.localhost https://server.arcgisonline.com https://s3.amazonaws.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
     }
   },
   "bundle": {

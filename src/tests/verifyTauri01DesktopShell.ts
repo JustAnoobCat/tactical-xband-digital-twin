@@ -93,13 +93,42 @@ check('src-tauri/tauri.conf.json sets frontendDist="../dist" and strict air-gapp
     "style-src-attr must include 'unsafe-inline' so Tauri style nonces do not block inline style attributes"
   );
 
-  // Zero external http:// or https:// origins anywhere in CSP (only local Tauri scheme hosts allowed)
-  const httpMatches = csp.match(/https?:\/\/[^\s;]+/gi) ?? [];
-  for (const origin of httpMatches) {
-    assert.ok(
-      /^https?:\/\/(tauri\.localhost|xband-tile\.localhost)$/i.test(origin),
-      `External HTTP/HTTPS origin forbidden in air-gapped CSP: ${origin}`
-    );
+  // Strict Script Air-Gap CSP: zero external http(s):// origins in default-src, script-src, worker-src, style-src, etc.
+  // Allow ONLY https://server.arcgisonline.com and https://s3.amazonaws.com in img-src & connect-src.
+  const ALLOWED_TILE_ORIGINS = new Set([
+    'https://server.arcgisonline.com',
+    'https://s3.amazonaws.com',
+  ]);
+  const LOCAL_TAURI_ORIGIN_RE = /^https?:\/\/(tauri\.localhost|xband-tile\.localhost)$/i;
+
+  for (const directiveName of ['default-src', 'script-src', 'worker-src', 'style-src', 'style-src-attr', 'font-src', 'object-src', 'base-uri', 'frame-ancestors']) {
+    const tokens = directives.get(directiveName) ?? [];
+    for (const token of tokens) {
+      if (/^https?:\/\//i.test(token)) {
+        assert.ok(
+          directiveName === 'default-src' && /^https?:\/\/tauri\.localhost$/i.test(token),
+          `External HTTP/HTTPS origin forbidden in ${directiveName}: ${token}`
+        );
+      }
+    }
+  }
+
+  for (const tileDirective of ['img-src', 'connect-src']) {
+    const tokens = directives.get(tileDirective) ?? [];
+    for (const origin of ALLOWED_TILE_ORIGINS) {
+      assert.ok(
+        tokens.includes(origin),
+        `${tileDirective} must allowlist ${origin}`
+      );
+    }
+    for (const token of tokens) {
+      if (/^https?:\/\//i.test(token)) {
+        assert.ok(
+          LOCAL_TAURI_ORIGIN_RE.test(token) || ALLOWED_TILE_ORIGINS.has(token),
+          `Unexpected external HTTP/HTTPS origin in ${tileDirective}: ${token}`
+        );
+      }
+    }
   }
 
   const icons: string[] = conf.bundle?.icon ?? [];

@@ -8,7 +8,7 @@ type MapLibreMap = import('maplibre-gl').Map;
 type MapLayerMouseEvent = import('maplibre-gl').MapLayerMouseEvent;
 type MapMouseEvent = import('maplibre-gl').MapMouseEvent;
 type StyleSpecification = import('maplibre-gl').StyleSpecification;
-import { MIN_RADAR_RANGE_M, type AppContext } from './appContext.ts';
+import { MAX_RADAR_RANGE_M, MIN_RADAR_RANGE_M, type AppContext } from './appContext.ts';
 import type { TerrainBoundsLike } from './windowBindings.d.ts';
 import type { AcnTelemetry, NodeTelemetryItem, TelemetryFrame } from '../shared/workerProtocol.ts';
 import { cartesianToGeodetic, geodeticToCartesian, METERS_PER_DEG_LON } from '../core/geodesy.ts';
@@ -43,6 +43,12 @@ export function initMapLibreController(ctx: AppContext): void {
   let mapSyncSeq = 0;
   let activeMapSyncToken = 0;
   let activeMapSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingStyleReloadCamera: {
+    center: [number, number];
+    zoom: number;
+    bearing: number;
+    pitch: number;
+  } | null = null;
   const mapLibreSourceHashes = new Map<string, string>();
 
   function clearMapLibreSourceHashes(): void {
@@ -125,7 +131,7 @@ export function initMapLibreController(ctx: AppContext): void {
   }
 
   function getMaxRadarRangeM(): number {
-    return state.activeTerrainMode === 'real' || state.terrainMapMode === 'maplibre' ? 16000000 : 300000;
+    return state.activeTerrainMode === 'real' || state.terrainMapMode === 'maplibre' ? MAX_RADAR_RANGE_M : 300000;
   }
 
   function syncMapLibreCameraFromRadarState(duration = 0, resetOrientation = false): void {
@@ -1600,6 +1606,7 @@ export function initMapLibreController(ctx: AppContext): void {
         });
         const originGeo = mapCtrl.getOrigin();
 
+        state.mapLibreToolHandlersReady = false;
         setWorkerUrl(mapLibreWorkerUrl);
         const map = new MapLibreMap({
           container: 'maplibre-map',
@@ -1623,18 +1630,23 @@ export function initMapLibreController(ctx: AppContext): void {
         const showOfflineMapLibreNotice = () => {
           state.mapLibreErrorShown = true;
           if (notice) {
-            notice.textContent = airGap
-              ? 'Air-gap mode: external map tiles blocked — using offline tactical fallback & local SRTM DEM'
-              : 'Offline / tile fetch blocked — using local SRTM DEM fallback';
-            notice.hidden = false;
+            if (getAirGapOfflineOnly()) {
+              notice.hidden = true;
+            } else {
+              notice.textContent = 'Offline / tile fetch blocked — using local SRTM DEM fallback';
+              notice.hidden = false;
+            }
           }
         };
         if (
           !state.activePmtilesSource &&
-          ((airGap && rasterTiles.every(t => isExternalHttpUrl(t))) ||
-            (typeof navigator !== 'undefined' && navigator.onLine === false))
+          !airGap &&
+          typeof navigator !== 'undefined' &&
+          navigator.onLine === false
         ) {
           showOfflineMapLibreNotice();
+        } else if (notice && airGap) {
+          notice.hidden = true;
         }
         if (state.boundMapLibreOfflineHandler) {
           window.removeEventListener('offline', state.boundMapLibreOfflineHandler);
@@ -2253,7 +2265,9 @@ export function initMapLibreController(ctx: AppContext): void {
             },
           });
 
-          const interactiveNodeLayers = ['maplibre-nodes-circle', 'maplibre-nodes-mcp'];
+          if (!state.mapLibreToolHandlersReady) {
+            state.mapLibreToolHandlersReady = true;
+            const interactiveNodeLayers = ['maplibre-nodes-circle', 'maplibre-nodes-mcp'];
           interactiveNodeLayers.forEach(layerId => {
             map.on('mousedown', layerId, (event: MapLayerMouseEvent) => {
               const feature = event.features?.[0];
@@ -2685,9 +2699,23 @@ export function initMapLibreController(ctx: AppContext): void {
               actions.finishTerrainRegion();
             }
           });
+          }
 
           updateMapLibreOverlay();
-          syncMapLibreCameraFromRadarState(0, true);
+          applyMapLibreLayerState();
+          if (pendingStyleReloadCamera) {
+            const cam = pendingStyleReloadCamera;
+            pendingStyleReloadCamera = null;
+            const token = beginMapLibreCameraSync(0);
+            try {
+              map.jumpTo(cam);
+            } finally {
+              endMapLibreCameraSync(token);
+            }
+          } else {
+            syncMapLibreCameraFromRadarState(0, true);
+          }
+          actions.syncZoomHudReadout?.();
           requestAnimationFrame(() => {
             const attribEl = document.querySelector('#maplibre-map .maplibregl-ctrl-attrib');
             if (attribEl) {
@@ -2753,12 +2781,11 @@ export function initMapLibreController(ctx: AppContext): void {
         }
       });
       if (state.mapLibreInstance && state.mapController) state.mapController.setMapInstance(state.mapLibreInstance);
-      if (getAirGapOfflineOnly() || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
-        const notice = $('map-renderer-notice');
-        if (notice) {
-          notice.textContent = 'Air-gap mode: external map tiles blocked/offline — switch to Radar / SRTM DEM';
-          notice.hidden = false;
-        }
+      const notice = $('map-renderer-notice');
+      if (notice) {
+        const offlineHint = 'Air-gap mode: external map tiles blocked/offline — switch to Radar / SRTM DEM';
+        notice.dataset.fallbackNotice = offlineHint;
+        notice.hidden = true;
       }
       if (mapEl) {
         mapEl.hidden = false;
@@ -2835,6 +2862,58 @@ export function initMapLibreController(ctx: AppContext): void {
     actions.syncZoomHudReadout?.();
   }
 
+  function switchMapLibreOfflineMode(offline: boolean): void {
+    const rasterConfig = window.__xbandMapLibreRaster || {};
+    const configuredTiles =
+      rasterConfig.tiles || window.__xbandMapLibreRasterTileUrl || DEFAULT_WORLD_SATELLITE_TILE_URL;
+    const rasterTiles = Array.isArray(configuredTiles) ? configuredTiles : [configuredTiles];
+    const rasterAttribution =
+      rasterConfig.attribution ||
+      window.__xbandMapLibreRasterAttribution ||
+      DEFAULT_WORLD_SATELLITE_ATTRIBUTION;
+    const rasterMaxZoom = Number.isFinite(Number(rasterConfig.maxzoom))
+      ? Number(rasterConfig.maxzoom)
+      : undefined;
+
+    const map = state.mapLibreInstance;
+    if (map) {
+      const center = map.getCenter();
+      const zoom = map.getZoom();
+      const bearing = map.getBearing();
+      const pitch = map.getPitch();
+      pendingStyleReloadCamera = {
+        center: [center.lng, center.lat],
+        zoom: Math.max(
+          state.mapController?.getMinZoom() ?? 1,
+          Math.min(state.mapController?.getMaxZoom() ?? 22, zoom)
+        ),
+        bearing,
+        pitch,
+      };
+      state.mapLibreInitialized = false;
+      if (state.mapController && typeof state.mapController.setAirGapOfflineOnly === 'function') {
+        state.mapController.setAirGapOfflineOnly(offline, {
+          rasterTiles,
+          attribution: rasterAttribution,
+          maxzoom: rasterMaxZoom,
+          pmtiles: state.activePmtilesSource,
+        });
+      }
+      const notice = $('map-renderer-notice');
+      if (notice) {
+        notice.hidden = true;
+        state.mapLibreErrorShown = false;
+      }
+    } else if (state.mapController && typeof state.mapController.setAirGapOfflineOnly === 'function') {
+      state.mapController.setAirGapOfflineOnly(offline, {
+        rasterTiles,
+        attribution: rasterAttribution,
+        maxzoom: rasterMaxZoom,
+        pmtiles: state.activePmtilesSource,
+      });
+    }
+  }
+
   $('btnMapRadar')?.addEventListener('click', () => setMapMode('radar'));
   $('btnMapLibre')?.addEventListener('click', () => setMapMode('maplibre'));
   window.setMapMode = setMapMode;
@@ -2863,6 +2942,7 @@ export function initMapLibreController(ctx: AppContext): void {
     fitMapLibreToTerrain,
     initializeMapLibre,
     applyActivePmtilesToMapLibre,
+    switchMapLibreOfflineMode,
     setMapMode,
   });
 }

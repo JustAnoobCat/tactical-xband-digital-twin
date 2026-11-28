@@ -5,9 +5,11 @@ import { fileURLToPath } from 'node:url';
 
 import {
   DEFAULT_MAPLIBRE_MAX_ZOOM,
+  DEFAULT_MAPLIBRE_MIN_ZOOM,
   DEFAULT_REMOTE_RASTER_MAXZOOM,
   buildOfflineSafeMapStyle,
 } from '../ui/mapController';
+import { computeRadarCursorReadout, renderCursorHudHtml } from '../ui/radarCursorReadout';
 import {
   MAX_WORLD_TILE_ZOOM,
   computeOverzoomTilePlan,
@@ -73,7 +75,8 @@ describe('OFFLINE-WORLD-01: Always-Offline World Basemap, PMTiles & Z22 Digital 
     expect(hasNorth && hasSouth && hasWest && hasEast).toBe(true);
   });
 
-  it('computes Z22 overzoom tile plans cleanly from Z15 native tiles and sets MapLibre maxZoom to 22', () => {
+  it('computes Z22 overzoom tile plans cleanly from Z15 native tiles and sets MapLibre minZoom=1.0, maxZoom=22', () => {
+    expect(DEFAULT_MAPLIBRE_MIN_ZOOM).toBe(1.0);
     expect(DEFAULT_MAPLIBRE_MAX_ZOOM).toBe(22);
     expect(DEFAULT_REMOTE_RASTER_MAXZOOM).toBe(15);
     expect(MAX_WORLD_TILE_ZOOM).toBe(22);
@@ -101,10 +104,27 @@ describe('OFFLINE-WORLD-01: Always-Offline World Basemap, PMTiles & Z22 Digital 
     expect(formatZoomBadgeLabel(22.0, 15)).toBe('ZOOM Z22.0 · DIG');
   });
 
-  it('builds offline-safe MapLibre styles with offline-world substrate and PMTiles raster/vector sources', () => {
+  it('builds offline-safe MapLibre styles with high-contrast Natural Earth substrate, graticule & PMTiles raster/vector sources', () => {
     const offlineStyle = buildOfflineSafeMapStyle({ airGapOfflineOnly: true });
     expect(offlineStyle.sources['offline-world']).toBeDefined();
+    expect(offlineStyle.sources['offline-graticule']).toBeDefined();
     expect(offlineStyle.sources['maplibre-satellite']).toBeUndefined();
+    const layers = offlineStyle.layers as Array<Record<string, any>>;
+    expect(layers.find((l) => l.id === 'airgap-bg')?.paint?.['background-color']).toBe('#050d1a');
+    expect(layers.find((l) => l.id === 'offline-world-land')?.paint?.['fill-color']).toBe('#142033');
+    expect(layers.find((l) => l.id === 'offline-world-coastline')?.paint?.['line-color']).toBe('#3b5578');
+    expect(layers.find((l) => l.id === 'offline-world-borders')?.paint?.['line-color']).toBe('#475569');
+
+    const outOfDem = computeRadarCursorReadout({
+      xM: 400_000,
+      yM: 400_000,
+      isInsideRadar: true,
+      terrainMode: 'real',
+      getElevation: () => Number.NaN,
+      isWithinCoverage: () => false,
+    });
+    expect(outOfDem.hudLabel).toContain('Out of DEM');
+    expect(renderCursorHudHtml(outOfDem)).toContain('Out of DEM');
 
     const pmtilesRasterStyle = buildOfflineSafeMapStyle({
       airGapOfflineOnly: true,

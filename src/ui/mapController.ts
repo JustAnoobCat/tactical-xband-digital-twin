@@ -28,8 +28,44 @@ import {
 } from '../core/offlineWorldBasemap';
 
 export const DEFAULT_REMOTE_RASTER_MAXZOOM = 15;
-export const DEFAULT_MAPLIBRE_MIN_ZOOM = 4;
+export const DEFAULT_MAPLIBRE_MIN_ZOOM = 1.0;
 export const DEFAULT_MAPLIBRE_MAX_ZOOM = 22;
+
+function buildOfflineGraticuleFeatureCollection(): Record<string, any> {
+  const features: Record<string, any>[] = [];
+  for (let lon = -180; lon <= 180; lon += 15) {
+    features.push({
+      type: 'Feature',
+      properties: { major: lon % 30 === 0 ? 1 : 0 },
+      geometry: {
+        type: 'LineString',
+        coordinates: [
+          [lon, -80],
+          [lon, 0],
+          [lon, 80],
+        ],
+      },
+    });
+  }
+  for (let lat = -75; lat <= 75; lat += 15) {
+    features.push({
+      type: 'Feature',
+      properties: { major: lat % 30 === 0 ? 1 : 0 },
+      geometry: {
+        type: 'LineString',
+        coordinates: [
+          [-180, lat],
+          [0, lat],
+          [180, lat],
+        ],
+      },
+    });
+  }
+  return {
+    type: 'FeatureCollection',
+    features,
+  };
+}
 
 let sharedPmtilesProtocol: any = null;
 const registeredMapLibreInstances = new WeakSet<object>();
@@ -142,7 +178,7 @@ export function buildOfflineSafeMapStyle(options: MapLibreStyleOptions = {}): Re
   const bgLayer = {
     id: 'airgap-bg',
     type: 'background',
-    paint: { 'background-color': '#070d17' },
+    paint: { 'background-color': '#050d1a' },
   };
 
   const offlineWorldUrl = options.offlineWorldUrl ?? resolveOfflineWorldBasemapUrl();
@@ -151,29 +187,47 @@ export function buildOfflineSafeMapStyle(options: MapLibreStyleOptions = {}): Re
       type: 'geojson',
       data: offlineWorldUrl,
     },
+    'offline-graticule': {
+      type: 'geojson',
+      data: buildOfflineGraticuleFeatureCollection(),
+    },
   };
   const layers: Record<string, any>[] = [
     bgLayer,
+    {
+      id: 'offline-world-graticule-minor',
+      type: 'line',
+      source: 'offline-graticule',
+      filter: ['==', ['get', 'major'], 0],
+      paint: { 'line-color': 'rgba(59, 85, 120, 0.14)', 'line-width': 0.6 },
+    },
+    {
+      id: 'offline-world-graticule-major',
+      type: 'line',
+      source: 'offline-graticule',
+      filter: ['==', ['get', 'major'], 1],
+      paint: { 'line-color': 'rgba(59, 85, 120, 0.26)', 'line-width': 0.9 },
+    },
     {
       id: 'offline-world-land',
       type: 'fill',
       source: 'offline-world',
       filter: ['==', ['get', 'kind'], 'land'],
-      paint: { 'fill-color': '#111827' },
+      paint: { 'fill-color': '#142033' },
     },
     {
       id: 'offline-world-coastline',
       type: 'line',
       source: 'offline-world',
       filter: ['==', ['get', 'kind'], 'land'],
-      paint: { 'line-color': '#2e425c', 'line-width': 1.25 },
+      paint: { 'line-color': '#3b5578', 'line-width': 1.2 },
     },
     {
       id: 'offline-world-borders',
       type: 'line',
       source: 'offline-world',
       filter: ['==', ['get', 'kind'], 'border'],
-      paint: { 'line-color': '#334155', 'line-width': 0.9, 'line-dasharray': [4, 3] },
+      paint: { 'line-color': '#475569', 'line-width': 0.8, 'line-dasharray': [4, 3] },
     },
     {
       id: 'offline-world-cities',
@@ -196,7 +250,7 @@ export function buildOfflineSafeMapStyle(options: MapLibreStyleOptions = {}): Re
       },
       paint: {
         'text-color': '#94a3b8',
-        'text-halo-color': '#070d17',
+        'text-halo-color': '#050d1a',
         'text-halo-width': 1,
       },
     },
@@ -258,6 +312,11 @@ export function buildOfflineSafeMapStyle(options: MapLibreStyleOptions = {}): Re
     id: 'maplibre-satellite-layer',
     type: 'raster',
     source: 'maplibre-satellite',
+    paint: {
+      'raster-resampling': 'linear',
+      'raster-contrast': ['interpolate', ['linear'], ['zoom'], 15, 0.0, 18, 0.16, 22, 0.24],
+      'raster-saturation': ['interpolate', ['linear'], ['zoom'], 15, 0.0, 19, 0.08, 22, 0.12],
+    },
   });
 
   return {
@@ -272,6 +331,8 @@ export class MapController {
   private biomeId: BiomeId = 'alpine_mountain';
   private customOriginLatDeg: number | undefined;
   private customOriginLonDeg: number | undefined;
+  private airGapOfflineOnlyOption: boolean | undefined;
+  private lastStyleOptions: MapLibreStyleOptions | undefined;
 
   constructor(mapInstance?: any, biomeId: BiomeId = 'alpine_mountain') {
     this.map = mapInstance ?? null;
@@ -338,7 +399,67 @@ export class MapController {
   }
 
   public buildMapLibreStyle(options: MapLibreStyleOptions = {}): Record<string, any> {
-    return buildOfflineSafeMapStyle(options);
+    this.lastStyleOptions = options;
+    const resolvedOptions: MapLibreStyleOptions =
+      options.airGapOfflineOnly === undefined && this.airGapOfflineOnlyOption !== undefined
+        ? { ...options, airGapOfflineOnly: this.airGapOfflineOnlyOption }
+        : options;
+    return buildOfflineSafeMapStyle(resolvedOptions);
+  }
+
+  public isAirGapOfflineOnly(): boolean {
+    if (this.airGapOfflineOnlyOption !== undefined) {
+      return this.airGapOfflineOnlyOption;
+    }
+    return getAirGapOfflineOnly();
+  }
+
+  public setAirGapOfflineOnly(
+    enabled: boolean,
+    styleOptions?: Omit<MapLibreStyleOptions, 'airGapOfflineOnly'>
+  ): Record<string, any> {
+    const next = Boolean(enabled);
+    this.airGapOfflineOnlyOption = next;
+    const mergedOptions: MapLibreStyleOptions = {
+      ...(this.lastStyleOptions ?? {}),
+      ...(styleOptions ?? {}),
+      airGapOfflineOnly: next,
+    };
+    this.lastStyleOptions = mergedOptions;
+    const nextStyle = buildOfflineSafeMapStyle(mergedOptions);
+
+    if (this.map && typeof this.map.setStyle === 'function') {
+      const savedCenter = typeof this.map.getCenter === 'function' ? this.map.getCenter() : null;
+      const savedZoom = typeof this.map.getZoom === 'function' ? Number(this.map.getZoom()) : null;
+      const savedBearing =
+        typeof this.map.getBearing === 'function' ? Number(this.map.getBearing()) : null;
+      const savedPitch = typeof this.map.getPitch === 'function' ? Number(this.map.getPitch()) : null;
+
+      this.map.setStyle(nextStyle);
+
+      if (
+        savedCenter &&
+        Number.isFinite(savedCenter.lng) &&
+        Number.isFinite(savedCenter.lat) &&
+        savedZoom !== null &&
+        Number.isFinite(savedZoom) &&
+        typeof this.map.jumpTo === 'function'
+      ) {
+        const clampedZoom = Math.max(
+          this.getMinZoom(),
+          Math.min(this.getMaxZoom(), savedZoom)
+        );
+        const cam: Record<string, unknown> = {
+          center: [savedCenter.lng, savedCenter.lat],
+          zoom: clampedZoom,
+        };
+        if (savedBearing !== null && Number.isFinite(savedBearing)) cam.bearing = savedBearing;
+        if (savedPitch !== null && Number.isFinite(savedPitch)) cam.pitch = savedPitch;
+        this.map.jumpTo(cam);
+      }
+    }
+
+    return nextStyle;
   }
 
   /**

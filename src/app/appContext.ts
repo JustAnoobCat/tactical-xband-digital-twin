@@ -77,6 +77,7 @@ import type { QosNetworkSlaReport } from '../core/qosSlaEngine.ts';
 
 export const UNAVAILABLE = '—';
 export const MIN_RADAR_RANGE_M = 15;
+export const MAX_RADAR_RANGE_M = 22_000_000;
 export const MONO = '"IBM Plex Mono", ui-monospace, Consolas, monospace';
 export const TAU = Math.PI * 2;
 export const TRANSPARENT_1X1_PNG =
@@ -477,6 +478,7 @@ export interface AppActions {
   updateMapLibreOverlay: () => void;
   fitMapLibreToTerrain: () => void;
   initializeMapLibre: () => Promise<void>;
+  switchMapLibreOfflineMode?: (offline: boolean) => void;
   setMapMode: (mode: 'radar' | 'maplibre') => void;
 
   // radar2dAndInteractionController
@@ -575,6 +577,7 @@ export interface AppActions {
   initializeExperimentCapture: () => void;
   updateDashboardDOM: (frame: TelemetryFrame, forceImmediate?: boolean) => void;
   syncZoomHudReadout: () => void;
+  syncMapConnectivityUi?: () => void;
 
   // scientificScopesAndTimelineController
   drawNetworkCharts: () => void;
@@ -675,6 +678,7 @@ export interface AppActions {
   resizeCanvases: () => void;
   scheduleResizeCanvases: () => void;
   openResearchDocsWindow: () => void;
+  setAirGapOfflineMode?: (enabled: boolean) => boolean;
 }
 
 export interface AppContext {

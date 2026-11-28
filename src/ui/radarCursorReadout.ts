@@ -205,7 +205,7 @@ export function computeRadarCursorReadout(input: RadarCursorReadoutInput): Radar
 
   // 4. Compact one-line HUD label
   const elevLabel = terrainElevationFormatted === 'N/A'
-    ? 'N/A (Outside DEM)'
+    ? 'Out of DEM'
     : terrainElevationFormatted;
   const hudLabel = `LAT ${latDecimal}  LON ${lonDecimal} | TERRAIN MSL ${elevLabel} | LOCAL ${signX}${Math.round(xM)}m, ${signY}${Math.round(yM)}m`;
 
@@ -251,7 +251,7 @@ export function renderCursorHudHtml(readout: RadarCursorReadoutResult): string {
     ? `color:${HIGHLAND_THEME.signal.ochre};font-weight:600;`
     : `color:${HIGHLAND_THEME.text.primary};font-weight:600;`;
   const elevText = isOutOfCoverage
-    ? 'N/A (Outside DEM)'
+    ? 'Out of DEM'
     : readout.terrainElevationFormatted;
 
   return `

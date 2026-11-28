@@ -134,10 +134,10 @@ describe('MENTOR-01: Web Mercator Zoom, Overzoom, 4-Sector Sweep, Sector Jump & 
 
     const ctrl = new MapController();
     expect(ctrl.getMaxZoom()).toBeGreaterThanOrEqual(18);
-    expect(ctrl.getMinZoom()).toBeGreaterThanOrEqual(4);
+    expect(ctrl.getMinZoom()).toBe(1.0);
   });
 
-  it('computes 4-sector ACN wedge geometry and rotating sweep angle cleanly', () => {
+  it('computes 4-sector ACN wedge geometry and 4 independent per-sector AESA scanning beams cleanly', () => {
     const state = computeAcnSectorSweepState(90, 1.0);
     expect(state.wedges).toHaveLength(4);
     expect(state.wedges.map((w) => w.label)).toEqual(['FWD', 'STBD', 'AFT', 'PORT']);
@@ -148,6 +148,29 @@ describe('MENTOR-01: Web Mercator Zoom, Overzoom, 4-Sector Sweep, Sector Jump & 
     expect(state.sweepAngleRad).toBeCloseTo(1.4, 6);
     // At heading=90 (East), FWD (S0) center points East (0 rad in canvas space)
     expect(state.wedges[0].midRad).toBeCloseTo(0, 6);
+
+    // 4 independent per-sector scanning beams across multiple timestamps
+    for (const t of [0, 0.25, 0.9, 1.7, 3.3, 6.4]) {
+      const s = computeAcnSectorSweepState(45, t);
+      expect(s.sectorSweeps).toHaveLength(4);
+      const localOffsets: number[] = [];
+      const beamAngles = new Set<number>();
+      for (const sweep of s.sectorSweeps) {
+        const wedge = s.wedges[sweep.sectorIndex];
+        expect(sweep.beamAngleRad).toBeGreaterThanOrEqual(wedge.startRad - 1e-9);
+        expect(sweep.beamAngleRad).toBeLessThanOrEqual(wedge.endRad + 1e-9);
+        expect(sweep.tailStartRad).toBeGreaterThanOrEqual(wedge.startRad - 1e-9);
+        expect(sweep.tailEndRad).toBeLessThanOrEqual(wedge.endRad + 1e-9);
+        expect(sweep.tailStartRad).toBeLessThanOrEqual(sweep.tailEndRad + 1e-9);
+        expect([1, -1]).toContain(sweep.direction);
+        localOffsets.push(Number((sweep.beamAngleRad - wedge.startRad).toFixed(4)));
+        beamAngles.add(Number(sweep.beamAngleRad.toFixed(4)));
+      }
+      expect(beamAngles.size).toBe(4);
+      if (t > 0) {
+        expect(new Set(localOffsets).size).toBeGreaterThanOrEqual(3);
+      }
+    }
   });
 
   it('keeps docs.html strictly CSP-compliant, 100% offline, and registered in vite.config.ts', () => {

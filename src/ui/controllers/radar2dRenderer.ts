@@ -132,11 +132,20 @@ export interface AcnSectorWedgeSpec {
   readonly hex: string;
 }
 
+export interface AcnPerSectorSweep {
+  readonly sectorIndex: 0 | 1 | 2 | 3;
+  readonly beamAngleRad: number;
+  readonly tailStartRad: number;
+  readonly tailEndRad: number;
+  readonly direction: 1 | -1;
+}
+
 export interface AcnSectorSweepState {
   readonly headingDeg: number;
   readonly sweepAngleRad: number;
   readonly tailArcRad: number;
   readonly wedges: readonly AcnSectorWedgeSpec[];
+  readonly sectorSweeps: readonly AcnPerSectorSweep[];
 }
 
 const ACN_SECTOR_PALETTE: ReadonlyArray<{
@@ -155,7 +164,7 @@ const ACN_SECTOR_PALETTE: ReadonlyArray<{
 
 /**
  * Computes pure 2D canvas angular geometry for the ACN 4-sector footprint
- * and rotating radar sweep beam.
+ * and 4 independent per-sector AESA electronic scanning beams.
  */
 export function computeAcnSectorSweepState(
   acnHeadingDeg: number,
@@ -164,7 +173,8 @@ export function computeAcnSectorSweepState(
   const headingDeg = Number.isFinite(acnHeadingDeg) ? ((acnHeadingDeg % 360) + 360) % 360 : 0;
   const safeTime = Number.isFinite(simTimeS) && simTimeS >= 0 ? simTimeS : 0;
   const sweepAngleRad = (safeTime * 1.4) % TAU;
-  const tailArcRad = (35 * Math.PI) / 180;
+  const tailArcRad = (20 * Math.PI) / 180;
+  const sectorScanHz = 0.38;
 
   const wedges: AcnSectorWedgeSpec[] = ACN_SECTOR_PALETTE.map((sec) => {
     const centerDeg = headingDeg + sec.boresightOffsetDeg;
@@ -183,11 +193,34 @@ export function computeAcnSectorSweepState(
     };
   });
 
+  const sectorSweeps: AcnPerSectorSweep[] = wedges.map((wedge) => {
+    const rawPhase = (((safeTime * sectorScanHz + wedge.index * 0.25) % 1) + 1) % 1;
+    const direction: 1 | -1 = rawPhase < 0.5 ? 1 : -1;
+    const u = rawPhase < 0.5 ? rawPhase * 2 : (1 - rawPhase) * 2;
+    const beamAngleRad = wedge.startRad + u * (wedge.endRad - wedge.startRad);
+    const tailStartRad =
+      direction === 1
+        ? Math.max(wedge.startRad, beamAngleRad - tailArcRad)
+        : beamAngleRad;
+    const tailEndRad =
+      direction === 1
+        ? beamAngleRad
+        : Math.min(wedge.endRad, beamAngleRad + tailArcRad);
+    return {
+      sectorIndex: wedge.index,
+      beamAngleRad,
+      tailStartRad,
+      tailEndRad,
+      direction,
+    };
+  });
+
   return {
     headingDeg,
     sweepAngleRad,
     tailArcRad,
     wedges,
+    sectorSweeps,
   };
 }
 
@@ -259,34 +292,40 @@ function drawAcn4SectorAndSweepOverlay(
     ctx.setLineDash([]);
   }
 
-  // 3. Rotating radar sweep phosphor trail (~35 deg fan) + leading beam
-  const beamAngle = sweepState.sweepAngleRad - Math.PI / 2;
-  const tailStart = beamAngle - sweepState.tailArcRad;
-  ctx.beginPath();
-  ctx.moveTo(centerX, centerY);
-  ctx.arc(centerX, centerY, hudRingRadiusPx, tailStart, beamAngle);
-  ctx.closePath();
+  // 3. 4 independent per-sector AESA electronic scanning beams + trailing phosphor wedges
+  for (const sweep of sweepState.sectorSweeps) {
+    const wedge = sweepState.wedges[sweep.sectorIndex];
+    const isServing = activeSectorId === wedge.index;
+    const [r, g, b] = wedge.rgb;
 
-  if (typeof ctx.createRadialGradient === 'function') {
-    const grad = ctx.createRadialGradient(centerX, centerY, 0, centerX, centerY, hudRingRadiusPx);
-    grad.addColorStop(0, 'rgba(56, 189, 248, 0.34)');
-    grad.addColorStop(0.65, 'rgba(56, 189, 248, 0.16)');
-    grad.addColorStop(1, 'rgba(56, 189, 248, 0.03)');
-    ctx.fillStyle = grad;
-  } else {
-    ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+    if (sweep.tailEndRad - sweep.tailStartRad > 1e-4) {
+      ctx.beginPath();
+      ctx.moveTo(centerX, centerY);
+      ctx.arc(centerX, centerY, hudRingRadiusPx, sweep.tailStartRad, sweep.tailEndRad);
+      ctx.closePath();
+
+      if (typeof ctx.createRadialGradient === 'function') {
+        const grad = ctx.createRadialGradient(centerX, centerY, 0, centerX, centerY, hudRingRadiusPx);
+        grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${isServing ? 0.4 : 0.24})`);
+        grad.addColorStop(0.65, `rgba(${r}, ${g}, ${b}, ${isServing ? 0.2 : 0.11})`);
+        grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, ${isServing ? 0.04 : 0.02})`);
+        ctx.fillStyle = grad;
+      } else {
+        ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${isServing ? 0.2 : 0.11})`;
+      }
+      ctx.fill();
+    }
+
+    ctx.beginPath();
+    ctx.moveTo(centerX, centerY);
+    ctx.lineTo(
+      centerX + Math.cos(sweep.beamAngleRad) * hudRingRadiusPx,
+      centerY + Math.sin(sweep.beamAngleRad) * hudRingRadiusPx
+    );
+    ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${isServing ? 0.96 : 0.78})`;
+    ctx.lineWidth = isServing ? 1.9 : 1.4;
+    ctx.stroke();
   }
-  ctx.fill();
-
-  ctx.beginPath();
-  ctx.moveTo(centerX, centerY);
-  ctx.lineTo(
-    centerX + Math.cos(beamAngle) * hudRingRadiusPx,
-    centerY + Math.sin(beamAngle) * hudRingRadiusPx
-  );
-  ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
-  ctx.lineWidth = 1.6;
-  ctx.stroke();
 
   // 4. Compact FWD / STBD / AFT / PORT sector labels inside the scope
   const labelR = Math.max(30, hudRingRadiusPx * 0.72);
@@ -1465,6 +1504,7 @@ export function createRadar2dRenderer(deps: Radar2dRendererDeps) {
     }),
     invalidateStaticCache: () => {
       staticCacheKey = '';
+      staticTileRevision++;
     },
   };
 }

@@ -8,7 +8,11 @@ import { MIN_RADAR_RANGE_M } from './appContext.ts';
 import type { MapLayerId } from '../ui/workbench/mapLayerRegistry.ts';
 import type { BiomeId, PolarizationMode } from '../shared/workerProtocol.ts';
 import { PLAYBACK_SPEED } from '../shared/constants.ts';
-import { resolveSectorTheaterTarget } from '../ui/worldTileLayer.ts';
+import {
+  getAirGapOfflineOnly,
+  resolveSectorTheaterTarget,
+  setAirGapOfflineOnly,
+} from '../ui/worldTileLayer.ts';
 import { BIOME_DEM_METADATA } from '../core/terrain.ts';
 import {
   buildNodeAddCommand,
@@ -80,6 +84,19 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
     polarAntennaCanvas,
     linkWaterfallCanvas,
   } = canvases;
+
+  function setAirGapOfflineMode(enabled: boolean): boolean {
+    const next = setAirGapOfflineOnly(Boolean(enabled));
+    actions.getRadarWorldTileLayer()?.setAirGapOfflineOnly(next);
+    actions.getRadar2dRenderer()?.invalidateStaticCache();
+    actions.switchMapLibreOfflineMode?.(next);
+    actions.syncMapConnectivityUi?.();
+    actions.markUiDirtyAndWake();
+    actions.drawRadar();
+    return next;
+  }
+  window.isAirGapOfflineMode = () => getAirGapOfflineOnly();
+  window.setAirGapOfflineMode = setAirGapOfflineMode;
 
   (window as any).resolveBundledDemUrl = () => resolveBundledAssetUrl('terrain/real_ladakh_dem.bin');
 
@@ -3535,6 +3552,11 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
     byId('btn-unload-pmtiles')?.addEventListener('click', () =>
       actions.unloadPmtilesArchive?.()
     );
+    byId('btn-map-connectivity')?.addEventListener('click', () => {
+      setAirGapOfflineMode(!getAirGapOfflineOnly());
+    });
+    actions.syncMapConnectivityUi?.();
+
     byId('btn-clear-offline-packs')?.addEventListener('click', async () => {
       await offlinePackStore.clearAll();
       const tauriList = actions.invokeTauriOfflineIpc('list_offline_tiles');
@@ -3617,6 +3639,7 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
     syncNodeDropdowns,
     resizeCanvases,
     scheduleResizeCanvases,
+    setAirGapOfflineMode,
   });
 
   let selectPriorityBound = false;

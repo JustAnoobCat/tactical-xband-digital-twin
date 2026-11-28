@@ -50,6 +50,7 @@ import { initMissionIoController } from '../ui/controllers/missionIoController.t
 import { initCommandPaletteController } from '../ui/controllers/commandPaletteController.ts';
 import { createDashboardAndAuthoringController } from '../ui/controllers/dashboardAndAuthoringController.ts';
 import { computeWebMercatorZoomLevel, formatZoomBadgeLabel } from '../ui/cartographyRenderer.ts';
+import { getAirGapOfflineOnly } from '../ui/worldTileLayer.ts';
 import { BIOME_DEM_METADATA } from '../core/terrain.ts';
 import { shouldDeferSelectMutation } from '../ui/controllers/telemetryDomUpdaters.ts';
 
@@ -2345,6 +2346,32 @@ export function initDashboardRenderOrchestrator(ctx: AppContext) {
     }
   }
 
+  function syncMapConnectivityUi(): void {
+    const isOffline = getAirGapOfflineOnly();
+    const btn = $('btn-map-connectivity');
+    if (btn) {
+      btn.textContent = isOffline ? 'Offline' : 'Online';
+      btn.setAttribute('aria-pressed', isOffline ? 'false' : 'true');
+      btn.classList.toggle('is-offline', isOffline);
+      btn.classList.toggle('is-online', !isOffline);
+      btn.title = isOffline
+        ? 'Map Mode: Air-Gap Offline (0 external requests) — Click to switch to Live Online Satellite/DEM'
+        : 'Map Mode: Live Online Tiles (Esri/AWS) — Click to lock Air-Gap Offline';
+    }
+    const stage = $('radar-stage');
+    if (stage) {
+      stage.dataset.airgap = isOffline ? 'true' : 'false';
+    }
+    actions.getSystemHealthHud().update({
+      frame: state.latestTelemetry,
+      rollingStepSamples: state.rollingWorkerStepSamples,
+      rollingInterFrameDeltas: state.rollingWorkerInterFrameDeltas,
+      recordedEventsCount: engines.flightRecorder.getEventCount(),
+      airGapLocked: isOffline,
+    });
+    syncZoomHudReadout();
+  }
+
   function updateDashboardDOM(frame: TelemetryFrame, force = false) {
     if (!frame) return;
     experimentObserve(frame);
@@ -3273,5 +3300,6 @@ export function initDashboardRenderOrchestrator(ctx: AppContext) {
     initializeExperimentCapture,
     updateDashboardDOM,
     syncZoomHudReadout,
+    syncMapConnectivityUi,
   });
 }
