@@ -3552,6 +3552,15 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
     byId('btn-unload-pmtiles')?.addEventListener('click', () =>
       actions.unloadPmtilesArchive?.()
     );
+    byId('btn-download-offline-sat')?.addEventListener('click', () => {
+      void actions.downloadCurrentOfflineSatArea?.();
+    });
+    byId('btn-cancel-offline-sat')?.addEventListener('click', () => {
+      actions.cancelOfflineSatDownload?.();
+    });
+    byId('btn-clear-offline-sat')?.addEventListener('click', () => {
+      void actions.clearOfflineSatTiles?.();
+    });
     byId('btn-map-connectivity')?.addEventListener('click', () => {
       setAirGapOfflineMode(!getAirGapOfflineOnly());
     });

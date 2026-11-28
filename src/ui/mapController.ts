@@ -101,6 +101,7 @@ export interface MapLibreStyleOptions {
   readonly maxzoom?: number;
   readonly offlineWorldUrl?: string;
   readonly pmtiles?: OfflinePmtilesSourceInfo | null;
+  readonly hasOfflineXyzTiles?: boolean;
 }
 
 function buildPmtilesVectorLayers(sourceId: string): Record<string, any>[] {
@@ -171,9 +172,15 @@ export function buildOfflineSafeMapStyle(options: MapLibreStyleOptions = {}): Re
   const rawTiles = options.rasterTiles && options.rasterTiles.length > 0
     ? options.rasterTiles
     : [DEFAULT_WORLD_SATELLITE_TILE_URL];
+  const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+  const tauriOfflineSatUrl = 'xband-tile://localhost/offline_sat/{z}/{x}/{y}.jpg';
+  const effectiveRawTiles = [...rawTiles];
+  if (airGap && isTauri && Boolean(options.hasOfflineXyzTiles) && !effectiveRawTiles.includes(tauriOfflineSatUrl)) {
+    effectiveRawTiles.push(tauriOfflineSatUrl);
+  }
   const allowedTiles = airGap
-    ? rawTiles.filter((t) => typeof t === 'string' && t.trim().length > 0 && !isExternalHttpUrl(t))
-    : rawTiles.filter((t) => typeof t === 'string' && t.trim().length > 0);
+    ? effectiveRawTiles.filter((t) => typeof t === 'string' && t.trim().length > 0 && !isExternalHttpUrl(t))
+    : effectiveRawTiles.filter((t) => typeof t === 'string' && t.trim().length > 0);
 
   const bgLayer = {
     id: 'airgap-bg',

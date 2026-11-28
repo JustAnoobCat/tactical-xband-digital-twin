@@ -136,6 +136,31 @@ export interface TeamTrafficSummary {
   readonly photoBytes: number;
 }
 
+export interface AcnTrafficSummary {
+  readonly callsign: string;
+  readonly role: string;
+  readonly altitudeM: number;
+  readonly totalRelayedBytes: number;
+  readonly totalDataTransmittedBytes: number;
+  readonly totalDataReceivedBytes: number;
+  readonly currentUploadRateMbps: number;
+  readonly currentDownloadRateMbps: number;
+  readonly totalSuccessfulTransfers: number;
+  readonly averageSnrDb: number | null;
+  readonly linkStatus: LinkCommunicationStatus;
+  readonly communicationAvailabilityPct: number;
+  readonly activeLinksCount: number;
+  readonly totalNodesCount: number;
+  readonly c2Packets: number;
+  readonly voicePackets: number;
+  readonly videoPackets: number;
+  readonly photoPackets: number;
+  readonly c2Bytes: number;
+  readonly voiceBytes: number;
+  readonly videoBytes: number;
+  readonly photoBytes: number;
+}
+
 export interface CombinedNetworkSummary {
   readonly totalPayloadTransmittedBytes: number;
   readonly totalPayloadReceivedBytes: number;
@@ -632,12 +657,88 @@ export class NetworkTrafficTracker {
   }
 
   /**
-   * Filters flow records by `'all'`, `'team:<teamId>'`, or numeric node ID.
+   * Generates aggregated traffic, relayed megabits & 5QI queue statistics for ACN-1 Relay.
+   */
+  public getAcnSummary(frame: NetworkTrafficFrame): AcnTrafficSummary {
+    let txBytes = 0;
+    let rxBytes = 0;
+    let ulRate = 0;
+    let deliveries = 0;
+    let activeLinks = 0;
+    let availSum = 0;
+    let c2Packets = 0;
+    let voicePackets = 0;
+    let videoPackets = 0;
+    let photoPackets = 0;
+    let c2Bytes = 0;
+    let voiceBytes = 0;
+    let videoBytes = 0;
+    let photoBytes = 0;
+    const snrs: number[] = [];
+    let bestStatus: LinkCommunicationStatus = 'OUTAGE_DISCONNECTED';
+
+    for (const node of frame.nodes) {
+      const summary = this.getPerNodeSummary(node.node_id, frame);
+      if (summary) {
+        txBytes += summary.totalDataTransmittedBytes;
+        rxBytes += summary.totalDataReceivedBytes;
+        ulRate += summary.currentUploadRateMbps;
+        deliveries += summary.totalSuccessfulTransfers;
+        activeLinks += summary.activeLinksCount;
+        availSum += summary.communicationAvailabilityPct;
+        if (finite(summary.snrDb)) snrs.push(summary.snrDb);
+        if (summary.linkStatus === 'CONNECTED') bestStatus = 'CONNECTED';
+        else if (summary.linkStatus === 'DEGRADED' && bestStatus !== 'CONNECTED') bestStatus = 'DEGRADED';
+      }
+      c2Packets += finite(node.c2_backlog) ? Math.max(0, node.c2_backlog) : 0;
+      voicePackets += finite(node.voice_backlog) ? Math.max(0, node.voice_backlog) : 0;
+      videoPackets += finite(node.video_backlog) ? Math.max(0, node.video_backlog) : 0;
+      photoPackets += finite(node.photo_backlog) ? Math.max(0, node.photo_backlog) : 0;
+      c2Bytes += finite(node.c2_bytes) ? Math.max(0, node.c2_bytes) : 0;
+      voiceBytes += finite(node.voice_bytes) ? Math.max(0, node.voice_bytes) : 0;
+      videoBytes += finite(node.video_bytes) ? Math.max(0, node.video_bytes) : 0;
+      photoBytes += finite(node.photo_bytes) ? Math.max(0, node.photo_bytes) : 0;
+    }
+
+    const validNodes = frame.nodes.filter(n => n.link_outage === false && finite(n.snr_db));
+    const dlPhy = resolveDownlinkBroadcastPhy(frame, validNodes);
+    const altM = finite(frame.acnAltitudeM) && frame.acnAltitudeM > 0
+      ? frame.acnAltitudeM
+      : DEFAULT_ACN_FLIGHT_CONFIG.altitudeMslM;
+
+    return {
+      callsign: formatAcnRelayLabel(altM),
+      role: 'Airborne Tactical Relay Node',
+      altitudeM: altM,
+      totalRelayedBytes: txBytes,
+      totalDataTransmittedBytes: rxBytes,
+      totalDataReceivedBytes: txBytes,
+      currentUploadRateMbps: Number(ulRate.toFixed(2)),
+      currentDownloadRateMbps: Number(dlPhy.dlRateMbps.toFixed(2)),
+      totalSuccessfulTransfers: deliveries,
+      averageSnrDb: snrs.length > 0 ? Number((snrs.reduce((a, b) => a + b, 0) / snrs.length).toFixed(1)) : null,
+      linkStatus: activeLinks > 0 ? bestStatus : 'OUTAGE_DISCONNECTED',
+      communicationAvailabilityPct: frame.nodes.length > 0 ? Number((availSum / frame.nodes.length).toFixed(1)) : 0,
+      activeLinksCount: activeLinks,
+      totalNodesCount: frame.nodes.length,
+      c2Packets,
+      voicePackets,
+      videoPackets,
+      photoPackets,
+      c2Bytes,
+      voiceBytes,
+      videoBytes,
+      photoBytes,
+    };
+  }
+
+  /**
+   * Filters flow records by `'all'`, `'acn'`, `'team:<teamId>'`, or numeric node ID.
    */
   public getFlowRecordsForSelection(selection: string | number, frame: NetworkTrafficFrame): TrafficFlowRecord[] {
     const all = this.getFlowRecords(frame);
-    const selStr = String(selection ?? '').trim();
-    if (!selStr || selStr === 'all') return all;
+    const selStr = String(selection ?? '').trim().toLowerCase();
+    if (!selStr || selStr === 'all' || selStr === 'acn') return all;
     const teamKey = parseTeamSelection(selStr);
     if (teamKey) {
       const memberIds = new Set(

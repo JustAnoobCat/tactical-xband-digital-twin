@@ -440,6 +440,10 @@ export interface AppActions {
   loadPmtilesArchiveFile?: (file: File) => Promise<void>;
   unloadPmtilesArchive?: () => void;
   applyActivePmtilesToMapLibre?: () => Promise<void>;
+  syncOfflineSatStatsUi?: () => Promise<void>;
+  downloadCurrentOfflineSatArea?: () => Promise<void>;
+  cancelOfflineSatDownload?: () => void;
+  clearOfflineSatTiles?: () => Promise<void>;
 
   // viewModeAnd3dController
   loadThreeStageModule: () => Promise<typeof import('../ui/three/threeSceneController.ts')>;

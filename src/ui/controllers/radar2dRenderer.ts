@@ -1048,7 +1048,7 @@ export function createRadar2dRenderer(deps: Radar2dRendererDeps) {
           )
         : null;
 
-      if ((isSatelliteTerrainMode || hasPmtiles) && worldTileLayer) {
+      if ((isSatelliteTerrainMode || hasPmtiles || airGap) && worldTileLayer) {
         const fullyCoveredByDem = Boolean(
           terrainBounds &&
           terrainBounds.isRealMode &&

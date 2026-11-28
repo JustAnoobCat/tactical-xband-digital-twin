@@ -293,6 +293,15 @@ export function initScientificScopesAndTimelineController(ctx: AppContext): void
       const indHover = getCanvasHoverState($<HTMLCanvasElement>('network-individual-chart'));
       const latestSample = samples[samples.length - 1];
       const labelForSelection = (selVal: string): string => {
+        if (selVal === 'all') return 'All Nodes (Aggregate)';
+        if (selVal === 'acn') {
+          const acnSeries = (networkPerformanceHistory as any).getAcnSeries?.() ?? [];
+          const latestAcn = acnSeries[acnSeries.length - 1];
+          if (latestAcn) {
+            return `ACN-1 Relay (${latestAcn.connectedCount}/${latestAcn.totalNodes} linked · FL${Math.round((latestAcn.altitudeM * 3.28084) / 100)})`;
+          }
+          return 'ACN-1 Relay (Airborne Aggregate)';
+        }
         const teamKey = parseTeamSelection(selVal);
         if (teamKey) {
           if (latestSample) {
@@ -306,6 +315,32 @@ export function initScientificScopesAndTimelineController(ctx: AppContext): void
       };
       const make = (key: string) =>
         keys.map((selVal) => {
+          if (selVal === 'acn') {
+            const acnSeries = (networkPerformanceHistory as any).getAcnSeries?.() ?? [];
+            return {
+              key: 'acn',
+              label: labelForSelection(selVal),
+              values: samples.map((_sample: any, idx: number) => {
+                const acn = acnSeries[idx];
+                if (!acn) return NaN;
+                if (key === 'snr') return acn.sinrDb !== null && !Number.isNaN(acn.sinrDb) ? acn.sinrDb : NaN;
+                if (key === 'rate') return acn.rateMbps;
+                return acn.transferredMb;
+              }),
+            };
+          }
+          if (selVal === 'all') {
+            return {
+              key: 'all',
+              label: labelForSelection(selVal),
+              values: samples.map((sample: any) => {
+                const agg = aggregateNetworkSample(sample);
+                if (key === 'snr') return agg.averageSnrDb ?? NaN;
+                if (key === 'rate') return agg.totalRateMbps;
+                return agg.totalTransferredMb;
+              }),
+            };
+          }
           const teamKey = parseTeamSelection(selVal);
           return {
             key: selVal,
@@ -450,6 +485,18 @@ export function initScientificScopesAndTimelineController(ctx: AppContext): void
     const ids = nodes.map((node) => node.node_id);
 
     const children: HTMLElement[] = [];
+    const allOpt = document.createElement('option');
+    allOpt.value = 'all';
+    allOpt.textContent = 'All Nodes (Aggregate)';
+    allOpt.selected = selectedVals.has('all');
+    children.push(allOpt);
+
+    const acnOpt = document.createElement('option');
+    acnOpt.value = 'acn';
+    acnOpt.textContent = 'ACN-1 Relay (Airborne Aggregate)';
+    acnOpt.selected = selectedVals.has('acn');
+    children.push(acnOpt);
+
     if (teams.length > 0) {
       const teamGroup = document.createElement('optgroup');
       teamGroup.label = 'Tactical Teams';
@@ -496,6 +543,11 @@ export function initScientificScopesAndTimelineController(ctx: AppContext): void
         frameIndex: Number(frame?.frame_index ?? 0),
         simulationTimeS: Number(frame?.sim_time_s ?? 0),
         nodes,
+        acn: frame?.acn || frame?.acn_telemetry || null,
+        acnAltitudeM: frame?.acn_altitude_m ?? frame?.acn_telemetry?.altitude_msl_m,
+        acnBankDeg: frame?.acn_bank_deg ?? frame?.acn_telemetry?.bank_deg,
+        sector_node_counts: frame?.sector_node_counts,
+        downlinkBroadcastRateMbps: frame?.downlink_telemetry?.bitrate_mbps,
       },
       state.networkGraphUpdatesEnabled
     );

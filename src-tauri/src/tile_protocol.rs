@@ -606,6 +606,146 @@ pub fn delete_offline_tile_in_dir(tiles_root: &Path, name: &str) -> Result<bool,
     Ok(true)
 }
 
+pub const MAX_XYZ_TILE_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_XYZ_ZOOM: u32 = 16;
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct OfflineXyzCacheStats {
+    pub tile_count: usize,
+    pub total_bytes: u64,
+}
+
+/// Atomically saves a validated offline XYZ tile inside `tiles_root/offline_sat/{z}/{x}/{y}.{ext}`.
+pub fn save_offline_xyz_tile_in_dir(
+    tiles_root: &Path,
+    z: u32,
+    x: u32,
+    y: u32,
+    ext: &str,
+    bytes: &[u8],
+) -> Result<usize, String> {
+    if z > MAX_XYZ_ZOOM {
+        return Err(format!("Zoom level {z} exceeds maximum allowed zoom {MAX_XYZ_ZOOM}"));
+    }
+    if bytes.len() > MAX_XYZ_TILE_BYTES {
+        return Err(format!(
+            "Payload size {} bytes exceeds maximum {} bytes",
+            bytes.len(),
+            MAX_XYZ_TILE_BYTES
+        ));
+    }
+    let normalized_ext = match ext.trim().trim_start_matches('.').to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => "jpg",
+        "png" => "png",
+        "webp" => "webp",
+        _ => return Err(format!("Disallowed offline tile extension: {ext}")),
+    };
+
+    fs::create_dir_all(tiles_root)
+        .map_err(|e| format!("Failed to create tiles directory: {e}"))?;
+    let canonical_root = fs::canonicalize(tiles_root)
+        .map_err(|e| format!("Failed to canonicalize tiles directory: {e}"))?;
+
+    let offline_sat_dir = canonical_root.join("offline_sat");
+    let target_dir = offline_sat_dir.join(z.to_string()).join(x.to_string());
+    fs::create_dir_all(&target_dir)
+        .map_err(|e| format!("Failed to create tile directory {}: {e}", target_dir.display()))?;
+
+    let target_file = target_dir.join(format!("{y}.{normalized_ext}"));
+
+    if let Ok(sym_meta) = fs::symlink_metadata(&target_file) {
+        if sym_meta.file_type().is_symlink() {
+            let resolved = fs::canonicalize(&target_file)
+                .map_err(|_| "Refusing to overwrite broken symlink".to_string())?;
+            if !resolved.starts_with(&canonical_root) {
+                return Err("Refusing to overwrite symlink outside tiles_root".to_string());
+            }
+        }
+    }
+
+    let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(".tmp.{}.{}.{y}.part", std::process::id(), seq);
+    let tmp_path = target_dir.join(tmp_name);
+
+    {
+        let mut tmp_file = File::create(&tmp_path)
+            .map_err(|e| format!("Failed to create temp tile file: {e}"))?;
+        if let Err(e) = tmp_file.write_all(bytes).and_then(|_| tmp_file.sync_all()) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("Failed to write tile file: {e}"));
+        }
+    }
+    if let Err(e) = fs::rename(&tmp_path, &target_file) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Failed to finalize atomic tile write: {e}"));
+    }
+
+    Ok(bytes.len())
+}
+
+/// Computes total tile count and total bytes stored in `tiles_root/offline_sat`.
+pub fn get_offline_xyz_cache_stats_in_dir(tiles_root: &Path) -> Result<OfflineXyzCacheStats, String> {
+    let offline_sat_dir = tiles_root.join("offline_sat");
+    if !offline_sat_dir.exists() {
+        return Ok(OfflineXyzCacheStats {
+            tile_count: 0,
+            total_bytes: 0,
+        });
+    }
+
+    let mut tile_count = 0usize;
+    let mut total_bytes = 0u64;
+
+    fn walk_dir(dir: &Path, count: &mut usize, bytes: &mut u64) {
+        if let Ok(read_dir) = fs::read_dir(dir) {
+            for entry in read_dir.flatten() {
+                let path = entry.path();
+                if let Ok(meta) = entry.metadata() {
+                    if meta.is_dir() {
+                        walk_dir(&path, count, bytes);
+                    } else if meta.is_file() {
+                        let name = entry.file_name();
+                        let name_str = name.to_string_lossy();
+                        if !name_str.starts_with('.') {
+                            *count += 1;
+                            *bytes += meta.len();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    walk_dir(&offline_sat_dir, &mut tile_count, &mut total_bytes);
+
+    Ok(OfflineXyzCacheStats {
+        tile_count,
+        total_bytes,
+    })
+}
+
+/// Safely removes `tiles_root/offline_sat`, returning number of tiles cleared.
+pub fn clear_offline_xyz_tiles_in_dir(tiles_root: &Path) -> Result<usize, String> {
+    let stats = get_offline_xyz_cache_stats_in_dir(tiles_root)?;
+    let offline_sat_dir = tiles_root.join("offline_sat");
+    if !offline_sat_dir.exists() {
+        return Ok(0);
+    }
+    let canonical_root = fs::canonicalize(tiles_root)
+        .map_err(|e| format!("Failed to canonicalize tiles directory: {e}"))?;
+    let canonical_offline = fs::canonicalize(&offline_sat_dir)
+        .map_err(|e| format!("Failed to canonicalize offline_sat directory: {e}"))?;
+
+    if !canonical_offline.starts_with(&canonical_root) || canonical_offline == canonical_root {
+        return Err("Refusing to remove directory outside tiles_root".to_string());
+    }
+
+    fs::remove_dir_all(&canonical_offline)
+        .map_err(|e| format!("Failed to clear offline satellite tiles: {e}"))?;
+
+    Ok(stats.tile_count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -883,5 +1023,49 @@ mod tests {
         // Ensure MAX_SAVE_TILE_BYTES is enforced (check error path without 256 MiB alloc if possible;
         // test validate boundary constant directly)
         assert_eq!(MAX_SAVE_TILE_BYTES, 256 * 1024 * 1024);
+    }
+
+    #[test]
+    fn offline_xyz_tile_save_serve_stats_clear_roundtrip() {
+        let root = TempDirGuard::new("xyz_roundtrip");
+        let sample_jpg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 16, 0x4A, 0x46, 0x49, 0x46];
+
+        // 1. Initial stats should be zero
+        let stats0 = get_offline_xyz_cache_stats_in_dir(&root.path).unwrap();
+        assert_eq!(stats0.tile_count, 0);
+        assert_eq!(stats0.total_bytes, 0);
+
+        // 2. Save valid tile z=10, x=732, y=412, ext="jpg"
+        let saved_len = save_offline_xyz_tile_in_dir(&root.path, 10, 732, 412, "jpg", &sample_jpg).unwrap();
+        assert_eq!(saved_len, sample_jpg.len());
+
+        // 3. Stats reflect 1 tile
+        let stats1 = get_offline_xyz_cache_stats_in_dir(&root.path).unwrap();
+        assert_eq!(stats1.tile_count, 1);
+        assert_eq!(stats1.total_bytes, sample_jpg.len() as u64);
+
+        // 4. Serve via handle_tile_request
+        let req = make_req(Method::GET, "xband-tile://localhost/offline_sat/10/732/412.jpg", None);
+        let resp = handle_tile_request(&root.path, &req);
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers().get(header::CONTENT_TYPE).unwrap(), "image/jpeg");
+        assert_eq!(resp.body(), &sample_jpg);
+
+        // 5. Rejections: zoom > 16, disallowed extension
+        assert!(save_offline_xyz_tile_in_dir(&root.path, 17, 0, 0, "jpg", &sample_jpg).is_err());
+        assert!(save_offline_xyz_tile_in_dir(&root.path, 10, 0, 0, "exe", &sample_jpg).is_err());
+
+        // 6. Clear tiles
+        let cleared = clear_offline_xyz_tiles_in_dir(&root.path).unwrap();
+        assert_eq!(cleared, 1);
+
+        // 7. Stats back to zero
+        let stats_cleared = get_offline_xyz_cache_stats_in_dir(&root.path).unwrap();
+        assert_eq!(stats_cleared.tile_count, 0);
+        assert_eq!(stats_cleared.total_bytes, 0);
+
+        // 8. Re-request returns 404
+        let resp_after_clear = handle_tile_request(&root.path, &req);
+        assert_eq!(resp_after_clear.status(), StatusCode::NOT_FOUND);
     }
 }

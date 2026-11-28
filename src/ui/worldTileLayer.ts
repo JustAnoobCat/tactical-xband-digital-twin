@@ -1038,6 +1038,24 @@ export class WorldTileLayer {
     return this.offlinePmtilesArchive !== null;
   }
 
+  private offlineXyzTileCount = 0;
+
+  public setOfflineXyzTileCount(count: number): void {
+    this.offlineXyzTileCount = Math.max(0, count);
+  }
+
+  public getOfflineXyzTileCount(): number {
+    return this.offlineXyzTileCount;
+  }
+
+  public hasOfflineCachedTiles(): boolean {
+    if (this.offlineXyzTileCount > 0) return true;
+    for (const entry of this.cache.values()) {
+      if (entry.status === 'loaded' && entry.width > 0) return true;
+    }
+    return false;
+  }
+
   public getActiveNativeMaxZoom(): number {
     return this.offlinePmtilesMaxZoom ?? this.maxNativeZoom;
   }
@@ -1252,17 +1270,17 @@ export class WorldTileLayer {
       }
     };
 
+    let offlineBasemapDrawn = 0;
     if (!hasPmtiles && !canFetchExternal) {
       const cachedOffline = getCachedOfflineWorldBasemap();
       if (cachedOffline) {
-        return drawEnhancedOfflineWorldBasemap(
+        offlineBasemapDrawn = drawEnhancedOfflineWorldBasemap(
           ctx,
           viewport,
           { latDeg: this.originLatDeg, lonDeg: this.originLonDeg },
           cachedOffline
         );
-      }
-      if (!this.offlineBasemapLoadStarted) {
+      } else if (!this.offlineBasemapLoadStarted) {
         this.offlineBasemapLoadStarted = true;
         void loadOfflineWorldBasemap().then((loaded) => {
           if (loaded) {
@@ -1271,10 +1289,9 @@ export class WorldTileLayer {
           }
         });
       }
-      return 0;
     }
 
-    if (!hasPmtiles && typeof Image === 'undefined') return 0;
+    if (!hasPmtiles && typeof Image === 'undefined') return offlineBasemapDrawn;
     const tiles = computeVisibleWorldTiles(viewport, {
       latDeg: this.originLatDeg,
       lonDeg: this.originLonDeg,
@@ -1411,6 +1428,106 @@ export class WorldTileLayer {
           capturedEntry.errorTimestampMs = Date.now();
         };
         img.src = formatSlippyTileUrl(this.tileUrlTemplate, plan.fetchZ, plan.fetchX, plan.fetchY);
+      } else if ((!entry || canRetryError) && !hasPmtiles && !canFetchExternal) {
+        if (this.offlineXyzTileCount <= 0) {
+          continue;
+        }
+        const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+        const hasBrowserCache = typeof caches !== 'undefined';
+        if (isTauri && typeof Image !== 'undefined') {
+          const img = new Image();
+          entry = {
+            status: 'loading',
+            source: img,
+            width: 0,
+            height: 0,
+            lastUsed: ++this.accessTick,
+          };
+          this.cache.set(fetchKey, entry);
+          this.evictIfNeeded();
+          const capturedEntry = entry;
+          const capturedGeneration = this.loadGeneration;
+          img.onload = () => {
+            if (capturedGeneration !== this.loadGeneration) return;
+            const w = img.naturalWidth || 256;
+            const h = img.naturalHeight || 256;
+            if (w > 0 && h > 0) {
+              capturedEntry.source = this.buildRadarTileCanvas(img, plan.fetchZ, plan.fetchY);
+              capturedEntry.width = w;
+              capturedEntry.height = h;
+              capturedEntry.status = 'loaded';
+              capturedEntry.errorTimestampMs = undefined;
+              triggerNotify();
+            } else {
+              capturedEntry.status = 'error';
+              capturedEntry.errorTimestampMs = Date.now();
+            }
+          };
+          img.onerror = () => {
+            if (capturedGeneration !== this.loadGeneration) return;
+            capturedEntry.status = 'error';
+            capturedEntry.errorTimestampMs = Date.now();
+          };
+          img.src = `xband-tile://localhost/offline_sat/${plan.fetchZ}/${plan.fetchX}/${plan.fetchY}.jpg`;
+        } else if (hasBrowserCache && typeof Image !== 'undefined') {
+          const esriUrl = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${plan.fetchZ}/${plan.fetchY}/${plan.fetchX}`;
+          const placeholder =
+            typeof HTMLCanvasElement !== 'undefined' && typeof document !== 'undefined'
+              ? document.createElement('canvas')
+              : ({} as HTMLCanvasElement);
+          entry = {
+            status: 'loading',
+            source: placeholder,
+            width: 0,
+            height: 0,
+            lastUsed: ++this.accessTick,
+          };
+          this.cache.set(fetchKey, entry);
+          this.evictIfNeeded();
+          const capturedEntry = entry;
+          const capturedGeneration = this.loadGeneration;
+          void caches
+            .match(esriUrl)
+            .then(async (match) => {
+              if (capturedGeneration !== this.loadGeneration) return;
+              if (match) {
+                const blob = await match.blob();
+                const objUrl = URL.createObjectURL(blob);
+                const img = new Image();
+                img.onload = () => {
+                  URL.revokeObjectURL(objUrl);
+                  if (capturedGeneration !== this.loadGeneration) return;
+                  const w = img.naturalWidth || 256;
+                  const h = img.naturalHeight || 256;
+                  if (w > 0 && h > 0) {
+                    capturedEntry.source = this.buildRadarTileCanvas(img, plan.fetchZ, plan.fetchY);
+                    capturedEntry.width = w;
+                    capturedEntry.height = h;
+                    capturedEntry.status = 'loaded';
+                    capturedEntry.errorTimestampMs = undefined;
+                    triggerNotify();
+                  } else {
+                    capturedEntry.status = 'error';
+                    capturedEntry.errorTimestampMs = Date.now();
+                  }
+                };
+                img.onerror = () => {
+                  URL.revokeObjectURL(objUrl);
+                  if (capturedGeneration !== this.loadGeneration) return;
+                  capturedEntry.status = 'error';
+                  capturedEntry.errorTimestampMs = Date.now();
+                };
+                img.src = objUrl;
+              } else {
+                capturedEntry.status = 'error';
+                capturedEntry.errorTimestampMs = Date.now();
+              }
+            })
+            .catch(() => {
+              capturedEntry.status = 'error';
+              capturedEntry.errorTimestampMs = Date.now();
+            });
+        }
       } else if (entry) {
         entry.lastUsed = ++this.accessTick;
       }
@@ -1456,7 +1573,7 @@ export class WorldTileLayer {
     }
 
     ctx.restore();
-    return drawnCount;
+    return drawnCount + offlineBasemapDrawn;
   }
 
   private drawOverzoomSharpenedTile(

@@ -1696,12 +1696,24 @@ export function initDashboardRenderOrchestrator(ctx: AppContext) {
     if (teamKey) {
       state.selectedTrafficTeamId = teamKey;
       state.selectedTeamId = teamKey;
+      (state as any).selectedTrafficSelection = `team:${teamKey}`;
+      (state as any).selectedTrafficAcn = false;
+      if (state.latestTelemetry) renderNetworkTrafficInventory(state.latestTelemetry);
+      return;
+    }
+    if (raw === 'acn') {
+      state.selectedTrafficTeamId = null;
+      state.selectedTrafficNodeId = -2;
+      (state as any).selectedTrafficSelection = 'acn';
+      (state as any).selectedTrafficAcn = true;
       if (state.latestTelemetry) renderNetworkTrafficInventory(state.latestTelemetry);
       return;
     }
     if (raw === 'all') {
       state.selectedTrafficTeamId = null;
       state.selectedTrafficNodeId = -1;
+      (state as any).selectedTrafficSelection = 'all';
+      (state as any).selectedTrafficAcn = false;
       if (state.latestTelemetry) renderNetworkTrafficInventory(state.latestTelemetry);
       return;
     }
@@ -1709,6 +1721,8 @@ export function initDashboardRenderOrchestrator(ctx: AppContext) {
     if (Number.isInteger(nid)) {
       state.selectedTrafficTeamId = null;
       state.selectedTrafficNodeId = nid;
+      (state as any).selectedTrafficSelection = String(nid);
+      (state as any).selectedTrafficAcn = false;
       if (state.latestTelemetry) renderNetworkTrafficInventory(state.latestTelemetry);
     }
   };
@@ -1769,6 +1783,12 @@ export function initDashboardRenderOrchestrator(ctx: AppContext) {
           allOpt.value = 'all';
           allOpt.textContent = `All Nodes (${nodes.length})`;
           children.push(allOpt);
+
+          const acnOpt = document.createElement('option');
+          acnOpt.value = 'acn';
+          acnOpt.textContent = 'ACN-1 Relay (Airborne Aggregate)';
+          children.push(acnOpt);
+
           if (teams.length > 0) {
             const teamGroup = document.createElement('optgroup');
             teamGroup.label = 'Tactical Teams';
@@ -1791,7 +1811,9 @@ export function initDashboardRenderOrchestrator(ctx: AppContext) {
           children.push(termGroup);
           nodeSel.replaceChildren(...children);
 
-          if (state.selectedTrafficTeamId && Array.from(nodeSel.options).some(o => o.value === `team:${state.selectedTrafficTeamId}`)) {
+          if ((state as any).selectedTrafficSelection === 'acn' || (state as any).selectedTrafficAcn) {
+            nodeSel.value = 'acn';
+          } else if (state.selectedTrafficTeamId && Array.from(nodeSel.options).some(o => o.value === `team:${state.selectedTrafficTeamId}`)) {
             nodeSel.value = `team:${state.selectedTrafficTeamId}`;
           } else if (state.selectedTrafficNodeId === -1) {
             nodeSel.value = 'all';
@@ -1805,11 +1827,13 @@ export function initDashboardRenderOrchestrator(ctx: AppContext) {
       }
     }
 
-    const activeTrafficSelection = state.selectedTrafficTeamId
-      ? `team:${state.selectedTrafficTeamId}`
-      : state.selectedTrafficNodeId < 0
-        ? 'all'
-        : state.selectedTrafficNodeId;
+    const activeTrafficSelection = (state as any).selectedTrafficSelection === 'acn' || (state as any).selectedTrafficAcn
+      ? 'acn'
+      : state.selectedTrafficTeamId
+        ? `team:${state.selectedTrafficTeamId}`
+        : state.selectedTrafficNodeId < 0
+          ? 'all'
+          : state.selectedTrafficNodeId;
     const flows = networkTrafficTracker.getFlowRecordsForSelection(activeTrafficSelection, trafficFrame);
     const combined = networkTrafficTracker.getCombinedNetworkSummary(flows);
 
@@ -1833,13 +1857,57 @@ export function initDashboardRenderOrchestrator(ctx: AppContext) {
         : 'Min: —'
     );
 
-    const teamSummary = state.selectedTrafficTeamId
+    const acnSummary = activeTrafficSelection === 'acn'
+      ? networkTrafficTracker.getAcnSummary(trafficFrame)
+      : null;
+    const teamSummary = !acnSummary && state.selectedTrafficTeamId
       ? networkTrafficTracker.getTeamSummary(state.selectedTrafficTeamId, trafficFrame)
       : null;
-    const nodeSummary = !teamSummary && state.selectedTrafficNodeId >= 0
+    const nodeSummary = !acnSummary && !teamSummary && state.selectedTrafficNodeId >= 0
       ? networkTrafficTracker.getPerNodeSummary(state.selectedTrafficNodeId, trafficFrame)
       : null;
-    if (teamSummary) {
+    if (acnSummary) {
+      setText('traffic-node-header', `ACN-1 Relay: FL${Math.round((acnSummary.altitudeM * 3.28084) / 100)} (${acnSummary.activeLinksCount} active links)`);
+      setText(
+        'traffic-node-role-badge',
+        `5QI Relay Q: C2:${acnSummary.c2Packets} · V:${acnSummary.voicePackets} · Vid:${acnSummary.videoPackets} · Img:${acnSummary.photoPackets}`
+      );
+      const isComms = acnSummary.activeLinksCount > 0;
+      const badgeInfo = isComms
+        ? { badgeClass: 'badge-emerald', label: 'RELAY ACTIVE' }
+        : { badgeClass: 'badge-neutral', label: 'RELAY IDLE' };
+      const badgeEl = $('traffic-node-status-badge');
+      if (badgeEl) {
+        badgeEl.className = `kpi-badge ${badgeInfo.badgeClass}`;
+        badgeEl.textContent = badgeInfo.label;
+      }
+      setText('traffic-node-tx', formatTrafficBytes(acnSummary.totalRelayedBytes));
+      setText('traffic-node-rx', formatTrafficBytes(acnSummary.totalDataReceivedBytes));
+      setText('traffic-node-ul-rate', formatTrafficRate(acnSummary.currentUploadRateMbps));
+      setText('traffic-node-dl-rate', formatTrafficRate(acnSummary.currentDownloadRateMbps));
+      setText('traffic-node-deliveries', String(acnSummary.totalSuccessfulTransfers));
+      setText('traffic-node-snr', formatTrafficSnr(acnSummary.averageSnrDb));
+      setText('traffic-node-availability', `${acnSummary.communicationAvailabilityPct.toFixed(1)}%`);
+      setText('traffic-node-links', `${acnSummary.activeLinksCount} / ${acnSummary.totalNodesCount}`);
+      const modcodEl = $('traffic-node-modcod');
+      if (modcodEl) modcodEl.textContent = `ACN-1 DUAL-POLARIZED X-BAND RELAY`;
+      setText('flow-node-source-title', 'ACN-1 Airborne Relay Hub');
+      setText('flow-node-source-role', `Airborne Relay (FL${Math.round((acnSummary.altitudeM * 3.28084) / 100)})`);
+      setText('flow-node-source-rate', `Uplink Aggregate: ${formatTrafficRate(acnSummary.currentUploadRateMbps)}`);
+      setText('flow-uplink-snr', `Mean SINR: ${formatTrafficSnr(acnSummary.averageSnrDb)}`);
+      const ulLine = $('flow-uplink-line');
+      if (ulLine) ulLine.className = isComms ? 'traffic-flow-line is-active' : 'traffic-flow-line';
+      setText('flow-uplink-label', isComms ? '▸▸ Tactical Uplinks (Active)' : '╌╌ Tactical Uplinks (Outage)');
+      const flowBadge = $('traffic-flow-mode-badge');
+      if (flowBadge) {
+        flowBadge.className = isComms ? 'kpi-badge badge-emerald' : 'kpi-badge badge-neutral';
+        flowBadge.textContent = isComms ? 'ACN RELAY ACTIVE' : 'ACN RELAY IDLE';
+      }
+      const narrative = $('traffic-flow-narrative');
+      if (narrative) {
+        narrative.textContent = `ACN-1 Airborne Relay: ${acnSummary.activeLinksCount}/${acnSummary.totalNodesCount} ground terminals active, uplink received ${formatTrafficRate(acnSummary.currentUploadRateMbps)}, downlink broadcast ${formatTrafficRate(acnSummary.currentDownloadRateMbps)}, 5QI bearer queue backlog ${acnSummary.c2Packets + acnSummary.voicePackets + acnSummary.videoPackets + acnSummary.photoPackets} pkts.`;
+      }
+    } else if (teamSummary) {
       setText('traffic-node-header', `TEAM: ${teamSummary.teamName} (${teamSummary.memberCount} nodes)`);
       setText(
         'traffic-node-role-badge',

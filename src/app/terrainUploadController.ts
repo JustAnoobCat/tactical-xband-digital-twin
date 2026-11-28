@@ -26,6 +26,11 @@ import {
   loadPmtilesFromUrl,
   type OfflinePmtilesSourceInfo,
 } from '../core/offlineWorldBasemap.ts';
+import {
+  getOfflineCachedTileStats,
+  clearOfflineCachedTiles,
+  downloadOfflineRegionTiles,
+} from '../core/offlineTileDownloader.ts';
 
 export function initTerrainUploadController(ctx: AppContext): void {
   const { state, engines, canvases, dom, actions } = ctx;
@@ -864,7 +869,124 @@ export function initTerrainUploadController(ctx: AppContext): void {
     }
   }
 
+  let activeSatDownloadAbortController: AbortController | null = null;
+
+  async function syncOfflineSatStatsUi(): Promise<void> {
+    try {
+      const stats = await getOfflineCachedTileStats();
+      const counterEl = $('offline-sat-tile-counter');
+      if (counterEl) {
+        const mb = (stats.totalBytes / (1024 * 1024)).toFixed(1);
+        counterEl.textContent = `${stats.tileCount} tile${stats.tileCount === 1 ? '' : 's'} cached (${mb} MB)`;
+      }
+      actions.getRadarWorldTileLayer?.()?.setOfflineXyzTileCount?.(stats.tileCount);
+    } catch {
+      // Ignore
+    }
+  }
+
+  async function downloadCurrentOfflineSatArea(): Promise<void> {
+    const depthEl = $<HTMLSelectElement>('offline-sat-zoom-depth');
+    const depth = depthEl?.value || 'tactical';
+    let minZ = 6;
+    let maxZ = 14;
+    if (depth === 'regional') {
+      minZ = 6;
+      maxZ = 12;
+    } else if (depth === 'highres') {
+      minZ = 8;
+      maxZ = 15;
+    }
+
+    const boundsLike = state.activeTerrainBounds;
+    let minLat = 34.2;
+    let maxLat = 34.8;
+    let minLon = 76.2;
+    let maxLon = 76.8;
+
+    if (boundsLike && Number.isFinite(boundsLike.centerLatDeg) && Number.isFinite(boundsLike.centerLonDeg)) {
+      const cLat = boundsLike.centerLatDeg!;
+      const cLon = boundsLike.centerLonDeg!;
+      const dLat = (boundsLike.halfHeightM ?? 15000) / 111000;
+      const dLon = (boundsLike.halfWidthM ?? 15000) / (111000 * Math.cos((cLat * Math.PI) / 180));
+      minLat = cLat - dLat;
+      maxLat = cLat + dLat;
+      minLon = cLon - dLon;
+      maxLon = cLon + dLon;
+    }
+
+    const downloadBtn = $<HTMLButtonElement>('btn-download-offline-sat');
+    const cancelBtn = $<HTMLButtonElement>('btn-cancel-offline-sat');
+    const progressText = $('offline-sat-progress-text');
+
+    if (downloadBtn) downloadBtn.disabled = true;
+    if (cancelBtn) cancelBtn.hidden = false;
+    if (progressText) progressText.textContent = 'Enumerating tiles...';
+
+    activeSatDownloadAbortController = new AbortController();
+
+    try {
+      const res = await downloadOfflineRegionTiles({
+        bounds: { minLat, maxLat, minLon, maxLon },
+        minZoom: minZ,
+        maxZoom: maxZ,
+        maxTiles: 500,
+        signal: activeSatDownloadAbortController.signal,
+        onProgress: (prog) => {
+          if (progressText) {
+            const mb = (prog.bytesSaved / (1024 * 1024)).toFixed(1);
+            progressText.textContent = `${prog.completed} / ${prog.total} tiles · ${mb} MB`;
+          }
+        },
+      });
+
+      if (progressText) {
+        if (activeSatDownloadAbortController?.signal.aborted) {
+          progressText.textContent = `Cancelled · ${res.completed} tiles saved`;
+        } else {
+          const mb = (res.bytesSaved / (1024 * 1024)).toFixed(1);
+          progressText.textContent = `Complete · ${res.completed} tiles cached (${mb} MB)`;
+        }
+      }
+    } catch (err: any) {
+      if (progressText) {
+        progressText.textContent = `Download stopped: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    } finally {
+      activeSatDownloadAbortController = null;
+      if (downloadBtn) downloadBtn.disabled = false;
+      if (cancelBtn) cancelBtn.hidden = true;
+      await syncOfflineSatStatsUi();
+      actions.getRadarWorldTileLayer?.()?.clear?.();
+    }
+  }
+
+  function cancelOfflineSatDownload(): void {
+    if (activeSatDownloadAbortController) {
+      activeSatDownloadAbortController.abort();
+      activeSatDownloadAbortController = null;
+    }
+  }
+
+  async function clearOfflineSatTiles(): Promise<void> {
+    const progressText = $('offline-sat-progress-text');
+    try {
+      const cleared = await clearOfflineCachedTiles();
+      if (progressText) {
+        progressText.textContent = `Cleared ${cleared} cached tiles`;
+      }
+    } catch (err: any) {
+      if (progressText) {
+        progressText.textContent = `Clear error: ${err?.message || String(err)}`;
+      }
+    } finally {
+      await syncOfflineSatStatsUi();
+      actions.getRadarWorldTileLayer?.()?.clear?.();
+    }
+  }
+
   void discoverTauriOfflinePmtiles();
+  void syncOfflineSatStatsUi();
 
   Object.assign(actions, {
     setCustomDemControlsState,
@@ -882,5 +1004,9 @@ export function initTerrainUploadController(ctx: AppContext): void {
     decodeTileFile,
     loadPmtilesArchiveFile,
     unloadPmtilesArchive,
+    syncOfflineSatStatsUi,
+    downloadCurrentOfflineSatArea,
+    cancelOfflineSatDownload,
+    clearOfflineSatTiles,
   });
 }

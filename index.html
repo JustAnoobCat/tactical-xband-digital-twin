@@ -2202,7 +2202,10 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
             </select>
           </label>
           <label>Nodes to compare
-            <select id="network-node-select" multiple size="4" aria-label="Nodes to compare"></select>
+            <select id="network-node-select" multiple size="4" aria-label="Nodes to compare">
+              <option value="all">All Nodes (Aggregate)</option>
+              <option value="acn">ACN-1 Relay (Airborne Aggregate)</option>
+            </select>
             <p class="canvas-hint" style="margin:4px 0 0 0;">Ctrl+click (Cmd on Mac) to compare multiple terminals</p>
           </label>
           <div class="network-metrics-toggles" aria-label="Toggle metrics">
@@ -3087,8 +3090,9 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
             </div>
             <div style="display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap">
               <label for="traffic-node-select" style="font-size:11.5px;color:var(--muted);font-weight:600">Select Node:</label>
-              <select id="traffic-node-select" style="flex:1;min-width:160px;padding:4px 8px;font-size:11.5px;background:var(--ink);border:1px solid var(--line);color:var(--text);border-radius:4px">
-                <option value="4" selected>Node 4: S4</option>
+              <select id="traffic-node-select" style="flex:1;min-width:160px;min-height:30px;padding:4px 28px 4px 10px;line-height:1.35;box-sizing:border-box;vertical-align:middle;font-size:11.5px;background:var(--ink);border:1px solid var(--line);color:var(--text);border-radius:4px">
+                <option value="all">All Nodes (Aggregate)</option>
+                <option value="acn">ACN-1 Relay (Airborne Aggregate)</option>
               </select>
             </div>
             <div class="traffic-node-grid">
@@ -3662,8 +3666,8 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
         <p><strong>Variables:</strong> <code>Gsector</code> is ITU-R F.1336 parabolic roll-off gain in dBi; <code>θ3dB = 65°</code>; <code>Gsidelobe = 25 dB</code>; <code>ψsector,s ∈ {0°, 90°, 180°, 270°}</code> for forward, starboard, aft, and port body-fixed quadrants. <strong>Source:</strong> <code>QuadSectorAntennaEngine</code> in <code>src/core/antennaArray.ts</code>.</p>
         <div class="formula-card">(A-11) &nbsp; FSPL = 20log₁₀(d₃D) + 20log₁₀(f<sub>c</sub>) + 20log₁₀(4π/c)<br>         L<sub>gas</sub> = ∫₀ᴰ γ<sub>gas</sub>(z(s)) ds, &nbsp;&nbsp; γ<sub>gas</sub>(z) = γ<sub>0</sub> exp(−z / H<sub>scale</sub>)<br>         L<sub>rain</sub> = γ<sub>R</sub> min(d₃D/1000, max(0, (h<sub>freeze</sub> − z<sub>node</sub>)/sin(e)))</div>
         <p><strong>Variables:</strong> <code>Lgas</code> integrates ITU-R P.676-13 barometric scale-height absorption (H_scale = 2.0 km for H₂O, 6.0 km for dry air); <code>Lrain</code> implements ITU-R P.838-3 specific rain attenuation capped at ITU-R P.839-4 0°C isotherm freezing ceiling (h_freeze = 4,800 m MSL in Ladakh). <strong>Source:</strong> <code>LinkBudgetEngine.evaluateLink</code>.</p>
-        <div class="formula-card">(A-12) &nbsp; T<sub>sky</sub> = T<sub>cosmic</sub> 10<sup>−A<sub>atm</sub>/10</sup> + T<sub>atm</sub>(1 − 10<sup>−A<sub>atm</sub>/10</sup>), &nbsp;&nbsp; T<sub>atm</sub> = 275 K, T<sub>cosmic</sub> = 2.7 K<br>         T<sub>sys</sub> = T₀(10<sup>NF/10</sup> − 1) + T<sub>sky</sub>, &nbsp;&nbsp; ΔN<sub>sky</sub> = 10log₁₀(1 + T<sub>sky</sub> / [T₀(10<sup>NF/10</sup> − 1)])<br>         SNR<sub>dB</sub> = P<sub>rx,dBm</sub> − (P<sub>noise,dBm</sub> + ΔN<sub>sky</sub>)</div>
-        <p><strong>Variables:</strong> <code>Tsky</code> is antenna noise temperature from ITU-R P.618-14 atmospheric brightness coupling; <code>ΔNsky</code> is the resulting sky-noise degradation factor in dB added to receiver thermal noise. <strong>Source:</strong> <code>LinkBudgetEngine.evaluateLink</code>.</p>
+        <div class="formula-card">(A-12) &nbsp; T<sub>sky</sub> = T<sub>cosmic</sub> 10<sup>−A<sub>atm</sub>/10</sup> + T<sub>atm</sub>(1 − 10<sup>−A<sub>atm</sub>/10</sup>), &nbsp;&nbsp; T<sub>atm</sub> = 275 K, T<sub>cosmic</sub> = 2.73 K<br>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;T<sub>sys</sub> = T<sub>sky</sub> + T₀(10<sup>NF/10</sup> − 1), &nbsp;&nbsp; N<sub>0</sub> = k<sub>B</sub> T<sub>sys</sub> B<br>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;SNR<sub>dB</sub> = P<sub>rx,dBm</sub> − 10log₁₀(1000 · k<sub>B</sub> · T<sub>sys</sub> · B)</div>
+        <p><strong>Variables:</strong> <code>Tsky</code> is antenna noise temperature from ITU-R P.618-14 atmospheric brightness coupling; <code>Tsys = Tsky + T0(F - 1)</code> represents total system noise temperature without double-counting receiver noise figure; <code>N0</code> is total receiver noise power in W. <strong>Source:</strong> <code>LinkBudgetEngine.evaluateLink</code>.</p>
 
         <h4>A.5 Receiver noise, SNR and link adaptation</h4>
         <div class="formula-card">(A-13) &nbsp; P<sub>noise,W</sub> = k<sub>B</sub>T B 10<sup>NF/10</sup>, &nbsp;&nbsp; P<sub>noise,dBm</sub> = 10log₁₀(1000P<sub>noise,W</sub>)<br>         SNR<sub>dB</sub> = P<sub>rx,dBm</sub> − P<sub>noise,dBm</sub></div>
@@ -4388,6 +4392,25 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
             <button id="btn-load-pmtiles" type="button" class="btn-sm">Load .pmtiles</button>
             <button id="btn-unload-pmtiles" type="button" class="btn-sm" hidden>Unload .pmtiles</button>
           </div>
+        </div>
+      </div>
+      <div id="offline-sat-downloader-controls" style="margin-top:10px;padding:10px 12px;background:var(--hi-void);border:1px solid var(--hi-line-strong);border-radius:6px;font-size:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <span style="font-weight:600;color:var(--text)">Download Offline Satellite Area</span>
+          <div style="display:flex;gap:8px;align-items:center">
+            <span id="offline-sat-tile-counter" style="font-size:11px;color:var(--text-muted)">0 tiles cached</span>
+            <button id="btn-clear-offline-sat" type="button" class="btn-sm">Clear Offline Tiles</button>
+          </div>
+        </div>
+        <div style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <select id="offline-sat-zoom-depth" aria-label="Offline Satellite Zoom Depth" style="padding:3px 8px;font-size:11px;background:var(--lo-bg);border:1px solid var(--lo-line);color:var(--text);border-radius:4px">
+            <option value="regional">Regional Z6–Z12 (~2 MB)</option>
+            <option value="tactical" selected>Tactical Z6–Z14 (~12 MB)</option>
+            <option value="highres">High-Res Z8–Z15 (~25 MB)</option>
+          </select>
+          <button id="btn-download-offline-sat" type="button" class="btn-sm">Download Current Area</button>
+          <button id="btn-cancel-offline-sat" type="button" class="btn-sm" hidden>Cancel</button>
+          <span id="offline-sat-progress-text" style="font-size:11px;color:var(--text-muted)"></span>
         </div>
       </div>
     </div>

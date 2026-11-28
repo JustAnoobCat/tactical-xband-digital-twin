@@ -17,10 +17,45 @@ export interface NetworkNodeTelemetry {
   } | null;
 }
 
+export interface NetworkAcnAggregateSample {
+  readonly simulationTimeS: number;
+  readonly rateMbps: number;
+  readonly transferredMb: number;
+  readonly sinrDb: number | null;
+  readonly connectedCount: number;
+  readonly totalNodes: number;
+  readonly altitudeM: number;
+  readonly bankDeg: number;
+  readonly sectorCounts: readonly [number, number, number, number];
+}
+
+export interface NetworkSeriesPoint {
+  readonly simulationTimeS: number;
+  readonly rateMbps: number;
+  readonly transferredMb: number;
+  readonly snrDb: number | null;
+  readonly sinrDb: number | null;
+  readonly linkValid: boolean;
+  readonly connectedCount?: number;
+  readonly totalNodes?: number;
+}
+
 export interface NetworkPerformanceFrame {
   readonly frameIndex: number;
   readonly simulationTimeS: number;
   readonly nodes: readonly NetworkNodeTelemetry[];
+  readonly acn?: {
+    readonly altitudeM?: number;
+    readonly altitude_msl_m?: number;
+    readonly bankDeg?: number;
+    readonly bank_deg?: number;
+    readonly sectorCounts?: readonly [number, number, number, number] | readonly number[];
+    readonly sector_counts?: readonly [number, number, number, number] | readonly number[];
+    readonly [key: string]: unknown;
+  } | null;
+  readonly downlinkBroadcastRateMbps?: number;
+  readonly downlinkRateMbps?: number;
+  readonly [key: string]: unknown;
 }
 
 export interface NetworkNodeSample {
@@ -113,6 +148,7 @@ export function aggregateTeamNetworkSample(
 export class NetworkPerformanceHistory {
   readonly capacity: number;
   private readonly samples: NetworkPerformanceSample[] = [];
+  private readonly acnHistory: NetworkAcnAggregateSample[] = [];
   private readonly lastDeliveredBytes = new Map<number, number>();
   private readonly cumulativeTransferredBytes = new Map<number, number>();
   private frameCounter = 0;
@@ -127,6 +163,7 @@ export class NetworkPerformanceHistory {
 
   clear(): void {
     this.samples.length = 0;
+    this.acnHistory.length = 0;
     this.lastDeliveredBytes.clear();
     this.cumulativeTransferredBytes.clear();
     this.frameCounter = 0;
@@ -192,11 +229,126 @@ export class NetworkPerformanceHistory {
     });
     this.samples.push(sample);
     if (this.samples.length > this.capacity) this.samples.shift();
+
+    // ACN-1 Aggregate ingestion
+    const uplinkRateMbps = nodes.reduce((sum, n) => sum + Math.max(0, n.rateMbps), 0);
+    const dlRateMbps = finite(frame.downlinkBroadcastRateMbps)
+      ? Math.max(0, frame.downlinkBroadcastRateMbps)
+      : finite(frame.downlinkRateMbps)
+        ? Math.max(0, frame.downlinkRateMbps)
+        : finite((frame as any).downlink_telemetry?.bitrate_mbps)
+          ? Math.max(0, (frame as any).downlink_telemetry.bitrate_mbps)
+          : 0;
+    const totalAcnRateMbps = Number((uplinkRateMbps + dlRateMbps).toFixed(2));
+    const cumulativeRelayedMb = Number(
+      (Array.from(this.cumulativeTransferredBytes.values()).reduce((sum, b) => sum + (b * 8) / 1e6, 0)).toFixed(2)
+    );
+    const activeSinrs = nodes
+      .filter(n => n.linkValid && finite(n.sinrDb))
+      .map(n => n.sinrDb as number);
+    const meanAcnSinr = activeSinrs.length > 0
+      ? Number((activeSinrs.reduce((a, b) => a + b, 0) / activeSinrs.length).toFixed(1))
+      : NaN;
+    const connectedCount = nodes.filter(n => n.linkValid).length;
+    const altM = frame.acn?.altitudeM ?? frame.acn?.altitude_msl_m ?? (frame as any).acnAltitudeM ?? (frame as any).acn_telemetry?.altitude_msl_m ?? 8500;
+    const bankDeg = frame.acn?.bankDeg ?? frame.acn?.bank_deg ?? (frame as any).acnBankDeg ?? (frame as any).acn_telemetry?.bank_deg ?? 0;
+
+    const rawSectors = frame.acn?.sectorCounts ?? frame.acn?.sector_counts ?? (frame as any).sector_node_counts;
+    let sectorCounts: [number, number, number, number] = [0, 0, 0, 0];
+    if (Array.isArray(rawSectors) && rawSectors.length >= 4) {
+      sectorCounts = [rawSectors[0] || 0, rawSectors[1] || 0, rawSectors[2] || 0, rawSectors[3] || 0];
+    } else {
+      for (const node of frame.nodes) {
+        if (isValidLink(node)) {
+          const secId = Number((node as any).antenna_sector_id ?? (node as any).sector_id ?? 0);
+          const idx = secId >= 0 && secId <= 3 ? secId : 0;
+          sectorCounts[idx] = (sectorCounts[idx] || 0) + 1;
+        }
+      }
+    }
+
+    const acnSample: NetworkAcnAggregateSample = Object.freeze({
+      simulationTimeS: frame.simulationTimeS,
+      rateMbps: totalAcnRateMbps,
+      transferredMb: cumulativeRelayedMb,
+      sinrDb: Number.isNaN(meanAcnSinr) ? null : meanAcnSinr,
+      connectedCount,
+      totalNodes: nodes.length,
+      altitudeM: finite(altM) ? altM : 8500,
+      bankDeg: finite(bankDeg) ? bankDeg : 0,
+      sectorCounts: Object.freeze(sectorCounts),
+    });
+    this.acnHistory.push(acnSample);
+    if (this.acnHistory.length > this.capacity) this.acnHistory.shift();
+
     return sample;
   }
 
   getSamples(): readonly NetworkPerformanceSample[] {
     return this.samples;
+  }
+
+  getAcnSeries(): readonly NetworkAcnAggregateSample[] {
+    return this.acnHistory;
+  }
+
+  getSeries(selection: string | number): readonly NetworkSeriesPoint[] {
+    const selStr = String(selection ?? '').trim().toLowerCase();
+    if (selStr === 'acn') {
+      return this.acnHistory.map(acn => ({
+        simulationTimeS: acn.simulationTimeS,
+        rateMbps: acn.rateMbps,
+        transferredMb: acn.transferredMb,
+        snrDb: acn.sinrDb,
+        sinrDb: acn.sinrDb,
+        linkValid: acn.connectedCount > 0,
+        connectedCount: acn.connectedCount,
+        totalNodes: acn.totalNodes,
+      }));
+    }
+    if (selStr === 'all') {
+      return this.samples.map(sample => {
+        const agg = aggregateNetworkSample(sample);
+        return {
+          simulationTimeS: agg.simulationTimeS,
+          rateMbps: agg.totalRateMbps,
+          transferredMb: agg.totalTransferredMb,
+          snrDb: agg.averageSnrDb,
+          sinrDb: agg.averageSnrDb,
+          linkValid: agg.validLinkCount > 0,
+          connectedCount: agg.validLinkCount,
+          totalNodes: sample.nodes.length,
+        };
+      });
+    }
+    const teamKey = parseTeamSelection(selStr);
+    if (teamKey) {
+      return this.samples.map(sample => {
+        const teamAgg = aggregateTeamNetworkSample(sample, teamKey);
+        return {
+          simulationTimeS: teamAgg.simulationTimeS,
+          rateMbps: teamAgg.totalRateMbps,
+          transferredMb: teamAgg.totalTransferredMb,
+          snrDb: teamAgg.averageSnrDb,
+          sinrDb: teamAgg.averageSinrDb,
+          linkValid: teamAgg.activeMemberCount > 0,
+          connectedCount: teamAgg.activeMemberCount,
+          totalNodes: teamAgg.memberCount,
+        };
+      });
+    }
+    const nid = Number(selStr);
+    return this.samples.map(sample => {
+      const node = sample.nodes.find(n => n.nodeId === nid);
+      return {
+        simulationTimeS: sample.simulationTimeS,
+        rateMbps: node ? node.rateMbps : 0,
+        transferredMb: node ? node.transferredMb : 0,
+        snrDb: node ? node.snrDb : null,
+        sinrDb: node ? node.sinrDb : null,
+        linkValid: node ? node.linkValid : false,
+      };
+    });
   }
 
   getNodeIds(): readonly number[] {

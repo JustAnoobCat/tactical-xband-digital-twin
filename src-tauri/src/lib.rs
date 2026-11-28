@@ -85,6 +85,33 @@ fn delete_offline_tile(app: tauri::AppHandle, name: String) -> Result<bool, Stri
 }
 
 #[tauri::command]
+fn save_offline_xyz_tile(
+    app: tauri::AppHandle,
+    z: u32,
+    x: u32,
+    y: u32,
+    ext: String,
+    bytes: Vec<u8>,
+) -> Result<usize, String> {
+    let dir = tile_protocol::resolve_writable_tiles_dir(&app)?;
+    tile_protocol::save_offline_xyz_tile_in_dir(&dir, z, x, y, &ext, &bytes)
+}
+
+#[tauri::command]
+fn get_offline_xyz_cache_stats(
+    app: tauri::AppHandle,
+) -> Result<tile_protocol::OfflineXyzCacheStats, String> {
+    let dir = tile_protocol::resolve_writable_tiles_dir(&app)?;
+    tile_protocol::get_offline_xyz_cache_stats_in_dir(&dir)
+}
+
+#[tauri::command]
+fn clear_offline_xyz_tiles(app: tauri::AppHandle) -> Result<usize, String> {
+    let dir = tile_protocol::resolve_writable_tiles_dir(&app)?;
+    tile_protocol::clear_offline_xyz_tiles_in_dir(&dir)
+}
+
+#[tauri::command]
 fn send_atak_cot_udp(target_addr: String, cot_xml: String) -> Result<usize, String> {
     lan_bridge::send_atak_cot_udp_payload(&target_addr, &cot_xml)
 }
@@ -128,6 +155,9 @@ pub fn run() {
             list_offline_tiles,
             save_offline_tile,
             delete_offline_tile,
+            save_offline_xyz_tile,
+            get_offline_xyz_cache_stats,
+            clear_offline_xyz_tiles,
             send_atak_cot_udp,
             send_mavlink_telemetry_udp,
             open_research_docs_window

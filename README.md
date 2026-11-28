@@ -1,4 +1,4 @@
-# Tactical X-Band Air-to-Ground Network Digital Twin (`v4.5.0`)
+# Tactical X-Band Air-to-Ground Network Digital Twin (`v5.3.0`)
 
 [![CI Quality Gate](https://github.com/JustAnoobCat/tactical-xband-digital-twin/actions/workflows/ci.yml/badge.svg)](https://github.com/JustAnoobCat/tactical-xband-digital-twin/actions/workflows/ci.yml)
 [![Live Interactive Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-blue?logo=github)](https://justanoobcat.github.io/tactical-xband-digital-twin/)
@@ -59,7 +59,18 @@ The simulation executes three parallel, lockstep MAC policies across each sector
    - **Effective Physical Deadline Compression:** $\tau_{\text{eff-TTL}, i} = \min(\tau_{\text{TTL}, i}, \tau_{\text{occ}, i})$.
    - **Imminent-Expiry Protection Gate:** Pre-occlusion flushes yield ($\Phi_{\text{evac}} = 1.0$) whenever a peer node in the sector has $\ge 82\%$ PDB consumed and $\tau_{\text{TTL}} \le 30\text{ ms}$, ensuring time-critical packets never drop due to lookahead preemption.
 
-### 2.6 Digital-Twin Flight-Test Validation & Auto-Calibration (`V3-05`)
+### 2.6 Offline Maps & Downloading Regional Satellite Tiles (`v5.3.0`)
+The digital twin operates 100% offline and air-gap ready without relying on external network requests during tactical mission runs:
+- **Built-in Natural Earth World Map:** Bundled zero-network vector coastline, border, and land polygons rendered cleanly across 2D Radar and Geo views.
+- **In-App 1-Click Satellite Downloader:** Operators can download regional Esri satellite tile sets directly from within the Terrain panel. Choose from Regional (Z6–Z12, ~2 MB), Tactical (Z6–Z14, ~12 MB), or High-Res (Z8–Z15, ~25 MB) depth. Downloads use bounded concurrency (4 workers), respect cancellation (`AbortSignal`), enforce a strict origin allowlist, and persist atomically into OS application storage via Tauri IPC (`save_offline_xyz_tile`) or browser PWA `CacheStorage` (`xband-offline-sat-tiles-v1`).
+- **Contrast-Adaptive Sharpening (CAS) & Overzoom:** Overzoom tile planning and sub-quadrant CAS sharpening project cached tiles smoothly from $Z1$ up to $Z22$ without dropped tiles or blur.
+- **Custom PMTiles Ingestion:** In addition to XYZ tile caching, operators can load custom vector/raster `.pmtiles` archives or generate them via standard CLI tools (`pmtiles extract https://... ladakh.pmtiles --bbox=76.0,34.0,77.5,35.0`).
+
+### 2.7 Tactical Teams & ACN Performance Dashboard (`v5.3.0`)
+- **ACN Aggregate Time-Series (`value="acn"`):** Ingests and visualizes total airborne relay uplink received rate, downlink broadcast throughput, cumulative relayed megabits, mean active SINR, and 4-sector terminal distribution side-by-side with individual terminals.
+- **Tactical Teams Management:** Group terminals into cohesive combat echelons with team-level SLA tracking, unified handover metrics, and 5QI bearer queue backlog telemetry.
+
+### 2.8 Digital-Twin Flight-Test Validation & Auto-Calibration (`V3-05`)
 - **Empirical Trace Replay:** Ingests flight-test telemetry time-series traces (CSV / JSON) and evaluates real-time prediction residuals (RMSE, MAE, Mean Bias, Pearson $r$).
 - **Multi-Scale Coordinate Descent:** Closed-loop parameter auto-tuning adjusts RF trim offsets, atmospheric scaling, and diffraction exponents to certify digital-twin fidelity (`CERTIFIED_TWIN` grade: $\text{RMSE} < 1.5\text{ dB}$).
 
@@ -213,6 +224,8 @@ npm run test:coverage
 ### Automated Verification Pipeline & Quality Gates
 The repository enforces a comprehensive automated verification matrix ensuring 100% adherence to physics and architectural invariants:
 - **`136` TypeScript verification suites** (`114` core V3.0 registered suites + `22` post-release hardening, UI/RF, REMED-01–06, PERF-01, TAURI-01, RUST-CORE-01, and UPG-01–05 suites in `scripts/run_all_verifications.mjs`; `npm run verify:all` — bounded parallel runner with `--concurrency=N`, `--serial` fallback, and a post-pool `serial: true` phase)
+- **`12` Fast Vitest parallel suites** (`npm run test:fast` pooled worker-thread suites covering physical models, bit-exact tables, protocol parsing, and offline tile downloader)
+- **`21+` Rust desktop & kernel unit tests** (`cargo test --manifest-path crates/xband-physics/Cargo.toml && cargo test --manifest-path src-tauri/Cargo.toml`)
 - **`27` Python `pytest` suites (`pytest -v`)**
 - **`4`-viewport Playwright Chromium UX gate (`node scripts/verify-browser-ux.mjs` across 4 viewports + 9 rail tabs enforced in CI)**
 - **CI / GitHub Pages Quality Gates (`.github/workflows/ci.yml` & `.github/workflows/deploy-pages.yml`)**
@@ -304,7 +317,7 @@ If you utilize this Digital Twin platform, its mathematical formulations, or its
 @software{tactical_xband_digital_twin_2026,
   title = {Tactical X-Band Air-to-Ground Network Digital Twin},
   year = {2026},
-  version = {4.5.0},
+  version = {5.3.0},
   url = {https://github.com/JustAnoobCat/tactical-xband-digital-twin}
 }
 ```
