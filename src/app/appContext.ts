@@ -65,6 +65,7 @@ import type { WorldTileLayer } from '../ui/worldTileLayer.ts';
 import type { RadarNodeMarkerLayer } from '../ui/radarNodeMarkerLayer.ts';
 import type { createRadar2dRenderer } from '../ui/controllers/radar2dRenderer.ts';
 import type { OfflineMissionPackKind } from '../core/offlineMissionPackStore.ts';
+import type { OfflinePmtilesSourceInfo } from '../core/offlineWorldBasemap.ts';
 import type { ProbeHeatmapLayerMode, ProbeHeatmapPalette } from '../ui/terrainToolboxCharts.ts';
 import type { ProbeHeatmapConfig } from '../ui/toolboxPrecisionSuite.ts';
 import type { createTerrainToolboxController } from '../ui/controllers/terrainToolboxController.ts';
@@ -75,7 +76,7 @@ import type { TwinEvaluationReport } from '../core/digitalTwinCalibrationEngine.
 import type { QosNetworkSlaReport } from '../core/qosSlaEngine.ts';
 
 export const UNAVAILABLE = '—';
-export const MIN_RADAR_RANGE_M = 120;
+export const MIN_RADAR_RANGE_M = 15;
 export const MONO = '"IBM Plex Mono", ui-monospace, Consolas, monospace';
 export const TAU = Math.PI * 2;
 export const TRANSPARENT_1X1_PNG =
@@ -412,6 +413,7 @@ export interface AppState {
   pendingNodeTarget?: { mode: string; nodeId: number; name?: string; requestId?: string } | null;
   activeSelectElement: HTMLSelectElement | null;
   selectInteractionUntilMs: number;
+  activePmtilesSource: OfflinePmtilesSourceInfo | null;
 }
 
 export interface AppActions {
@@ -434,6 +436,9 @@ export interface AppActions {
   onDragLeave: (e: DragEvent) => void;
   onDropFile: (e: DragEvent) => void;
   decodeTileFile: (catalogTile: SrtmCatalogTile) => Promise<any>;
+  loadPmtilesArchiveFile?: (file: File) => Promise<void>;
+  unloadPmtilesArchive?: () => void;
+  applyActivePmtilesToMapLibre?: () => Promise<void>;
 
   // viewModeAnd3dController
   loadThreeStageModule: () => Promise<typeof import('../ui/three/threeSceneController.ts')>;
@@ -1009,6 +1014,7 @@ export function createAppContext(worker: Worker): AppContext {
     lastOpsFleetSignature: '',
     activeSelectElement: null,
     selectInteractionUntilMs: 0,
+    activePmtilesSource: null,
   };
 
   const historyBuffer = new SimulationHistoryBuffer(3000);

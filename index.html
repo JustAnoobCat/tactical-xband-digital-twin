@@ -4376,6 +4376,17 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
         </div>
         <div id="offline-pack-list" style="margin-top:6px;font-size:11px;color:var(--text-muted)"></div>
       </div>
+      <div id="offline-pmtiles-controls" style="margin-top:10px;padding:10px 12px;background:var(--hi-void);border:1px solid var(--hi-line-strong);border-radius:6px;font-size:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <span style="font-weight:600;color:var(--text)">Offline Basemap (.pmtiles)</span>
+          <div style="display:flex;gap:8px;align-items:center">
+            <span id="pmtiles-status-label" style="font-size:11px;color:var(--text-muted)">Built-in offline world</span>
+            <input type="file" id="pmtilesFileInput" aria-label="Select offline PMTiles archive" accept=".pmtiles" style="display:none">
+            <button id="btn-load-pmtiles" type="button" class="btn-sm">Load .pmtiles</button>
+            <button id="btn-unload-pmtiles" type="button" class="btn-sm" hidden>Unload .pmtiles</button>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 </div>

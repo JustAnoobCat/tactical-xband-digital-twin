@@ -8,7 +8,7 @@ type MapLibreMap = import('maplibre-gl').Map;
 type MapLayerMouseEvent = import('maplibre-gl').MapLayerMouseEvent;
 type MapMouseEvent = import('maplibre-gl').MapMouseEvent;
 type StyleSpecification = import('maplibre-gl').StyleSpecification;
-import type { AppContext } from './appContext.ts';
+import { MIN_RADAR_RANGE_M, type AppContext } from './appContext.ts';
 import type { TerrainBoundsLike } from './windowBindings.d.ts';
 import type { AcnTelemetry, NodeTelemetryItem, TelemetryFrame } from '../shared/workerProtocol.ts';
 import { cartesianToGeodetic, geodeticToCartesian, METERS_PER_DEG_LON } from '../core/geodesy.ts';
@@ -144,7 +144,7 @@ export function initMapLibreController(ctx: AppContext): void {
     if (state.currentRadarRangeM >= 2500000) {
       const scale = (limitingSpan * 0.5) / state.currentRadarRangeM;
       const spanLonDeg = Math.max(1, cw / scale / METERS_PER_DEG_LON);
-      const zoom = Math.max(0.4, Math.min(18, Math.log2((360 * cw) / (512 * spanLonDeg))));
+      const zoom = Math.max(0.4, Math.min(22, Math.log2((360 * cw) / (512 * spanLonDeg))));
       const camOpts = {
         center: clampedCenter,
         zoom,
@@ -177,7 +177,7 @@ export function initMapLibreController(ctx: AppContext): void {
     const fitOpts = {
       padding: { top: padV, bottom: padV, left: padH, right: padH },
       duration,
-      maxZoom: 18,
+      maxZoom: 22,
       ...(resetOrientation ? { bearing: 0, pitch: 0 } : {}),
     };
     if (duration <= 0) {
@@ -235,7 +235,7 @@ export function initMapLibreController(ctx: AppContext): void {
       const mPerDegLonAtLat = 111320.0 * cosLat;
       const estRangeM = (deltaLon * mPerDegLonAtLat) / 2;
       if (Number.isFinite(estRangeM) && estRangeM > 0) {
-        state.currentRadarRangeM = Math.max(120, Math.min(getMaxRadarRangeM(), estRangeM));
+        state.currentRadarRangeM = Math.max(MIN_RADAR_RANGE_M, Math.min(getMaxRadarRangeM(), estRangeM));
         syncRangeButtonHighlights(state.currentRadarRangeM);
         applyMapLibreLayerState();
       }
@@ -1559,6 +1559,12 @@ export function initMapLibreController(ctx: AppContext): void {
           buildOfflineSafeMapStyle,
         } = await actions.loadMapLibreDependencies();
 
+        const [mlMod, ctrlMod] = await Promise.all([
+          import('maplibre-gl'),
+          import('../ui/mapController.ts'),
+        ]);
+        await ctrlMod.ensureMapLibrePmtilesProtocol(mlMod, state.activePmtilesSource);
+
         // Post-await guard: do not create WebGL map if user switched back to Radar or 3D
         if (state.terrainMapMode !== 'maplibre' || state.stageViewMode !== '2d' || state.mapLibreInstance) {
           return;
@@ -1590,6 +1596,7 @@ export function initMapLibreController(ctx: AppContext): void {
           rasterTiles,
           attribution: rasterAttribution,
           maxzoom: rasterMaxZoom,
+          pmtiles: state.activePmtilesSource,
         });
         const originGeo = mapCtrl.getOrigin();
 
@@ -1623,8 +1630,9 @@ export function initMapLibreController(ctx: AppContext): void {
           }
         };
         if (
-          (airGap && rasterTiles.every(t => isExternalHttpUrl(t))) ||
-          (typeof navigator !== 'undefined' && navigator.onLine === false)
+          !state.activePmtilesSource &&
+          ((airGap && rasterTiles.every(t => isExternalHttpUrl(t))) ||
+            (typeof navigator !== 'undefined' && navigator.onLine === false))
         ) {
           showOfflineMapLibreNotice();
         }
@@ -2790,6 +2798,43 @@ export function initMapLibreController(ctx: AppContext): void {
     actions.syncZoomHudReadout?.();
   }
 
+  async function applyActivePmtilesToMapLibre(): Promise<void> {
+    const map = state.mapLibreInstance;
+    const mapCtrl = state.mapController;
+    if (!map || !mapCtrl) return;
+    const [mlMod, ctrlMod] = await Promise.all([
+      import('maplibre-gl'),
+      import('../ui/mapController.ts'),
+    ]);
+    await ctrlMod.ensureMapLibrePmtilesProtocol(mlMod, state.activePmtilesSource);
+    const rasterConfig = window.__xbandMapLibreRaster || {};
+    const configuredTiles =
+      rasterConfig.tiles || window.__xbandMapLibreRasterTileUrl || DEFAULT_WORLD_SATELLITE_TILE_URL;
+    const rasterTiles = Array.isArray(configuredTiles) ? configuredTiles : [configuredTiles];
+    const rasterAttribution =
+      rasterConfig.attribution ||
+      window.__xbandMapLibreRasterAttribution ||
+      DEFAULT_WORLD_SATELLITE_ATTRIBUTION;
+    const rasterMaxZoom = Number.isFinite(Number(rasterConfig.maxzoom))
+      ? Number(rasterConfig.maxzoom)
+      : undefined;
+    const airGap = getAirGapOfflineOnly();
+    const nextStyle = mapCtrl.buildMapLibreStyle({
+      airGapOfflineOnly: airGap,
+      rasterTiles,
+      attribution: rasterAttribution,
+      maxzoom: rasterMaxZoom,
+      pmtiles: state.activePmtilesSource,
+    });
+    map.setStyle(nextStyle as StyleSpecification);
+    const notice = $('map-renderer-notice');
+    if (notice && state.activePmtilesSource) {
+      notice.hidden = true;
+      state.mapLibreErrorShown = false;
+    }
+    actions.syncZoomHudReadout?.();
+  }
+
   $('btnMapRadar')?.addEventListener('click', () => setMapMode('radar'));
   $('btnMapLibre')?.addEventListener('click', () => setMapMode('maplibre'));
   window.setMapMode = setMapMode;
@@ -2817,6 +2862,7 @@ export function initMapLibreController(ctx: AppContext): void {
     updateMapLibreOverlay,
     fitMapLibreToTerrain,
     initializeMapLibre,
+    applyActivePmtilesToMapLibre,
     setMapMode,
   });
 }

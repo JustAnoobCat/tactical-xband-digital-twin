@@ -1,4 +1,4 @@
-const CACHE_NAME = 'xband-twin-offline-v3';
+const CACHE_NAME = 'xband-twin-offline-v4';
 const CACHE_PREFIXES = ['xband-twin-offline-', 'stratos-xband-offline-'];
 const CORE_PRECACHE_URLS = [
   './',
@@ -6,6 +6,7 @@ const CORE_PRECACHE_URLS = [
   './docs.html',
   './manifest.webmanifest',
   './terrain/real_ladakh_dem.bin',
+  './terrain/world_basemap_offline.geojson',
 ];
 
 function isCacheableOkResponse(response) {

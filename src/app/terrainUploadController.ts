@@ -21,6 +21,11 @@ import type { OfflineMissionPackKind } from '../core/offlineMissionPackStore.ts'
 import { BIOME_DEM_METADATA, REAL_LADAKH_DEM_METADATA } from '../core/terrain.ts';
 import type { DemGeographicMetadata } from '../core/terrain.ts';
 import { parseGeoTiffDem } from '../core/militaryGisEngine.ts';
+import {
+  loadPmtilesFromFile,
+  loadPmtilesFromUrl,
+  type OfflinePmtilesSourceInfo,
+} from '../core/offlineWorldBasemap.ts';
 
 export function initTerrainUploadController(ctx: AppContext): void {
   const { state, engines, canvases, dom, actions } = ctx;
@@ -789,6 +794,78 @@ export function initTerrainUploadController(ctx: AppContext): void {
     }
   };
 
+  function syncPmtilesControlsUi(info: OfflinePmtilesSourceInfo | null): void {
+    const labelEl = $('pmtiles-status-label');
+    const unloadBtn = $('btn-unload-pmtiles');
+    if (labelEl) {
+      labelEl.textContent = info
+        ? `${info.label} (${info.kind.toUpperCase()} Z0–Z${info.maxZoom})`
+        : 'Built-in offline world';
+    }
+    if (unloadBtn) {
+      unloadBtn.hidden = !info;
+    }
+  }
+
+  function applyPmtilesSource(info: OfflinePmtilesSourceInfo | null): void {
+    state.activePmtilesSource = info;
+    syncPmtilesControlsUi(info);
+    const tileLayer = actions.getRadarWorldTileLayer?.();
+    if (tileLayer) {
+      if (info && info.kind === 'raster') {
+        tileLayer.setOfflinePmtilesArchive(info.archive, info.maxZoom);
+      } else {
+        tileLayer.setOfflinePmtilesArchive(null);
+      }
+    }
+    actions.markRadarDirty?.();
+    actions.syncZoomHudReadout?.();
+    void actions.applyActivePmtilesToMapLibre?.();
+  }
+
+  async function loadPmtilesArchiveFile(file: File): Promise<void> {
+    const statusBox = $('upload-status');
+    try {
+      const info = await loadPmtilesFromFile(file);
+      applyPmtilesSource(info);
+      if (statusBox) {
+        statusBox.style.display = 'block';
+        statusBox.className = 'upload-status-box status-ok';
+        statusBox.textContent = `[OK] Loaded offline PMTiles: ${info.label} (${info.kind.toUpperCase()} Z${info.minZoom}–Z${info.maxZoom})`;
+      }
+    } catch (err) {
+      if (statusBox) {
+        statusBox.style.display = 'block';
+        statusBox.className = 'upload-status-box status-error';
+        statusBox.textContent = `[ERR] Failed to load .pmtiles: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    }
+  }
+
+  function unloadPmtilesArchive(): void {
+    applyPmtilesSource(null);
+  }
+
+  async function discoverTauriOfflinePmtiles(): Promise<void> {
+    const promise = invokeTauriOfflineIpc('list_offline_tiles', {});
+    if (!promise) return;
+    try {
+      const items = await promise;
+      if (!Array.isArray(items)) return;
+      const pmtilesItem = items.find(
+        (it: any) => typeof it?.name === 'string' && it.name.toLowerCase().endsWith('.pmtiles')
+      );
+      if (!pmtilesItem?.name) return;
+      const url = `xband-tile://localhost/${encodeURIComponent(pmtilesItem.name)}`;
+      const info = await loadPmtilesFromUrl(url, pmtilesItem.name);
+      applyPmtilesSource(info);
+    } catch {
+      // Safe ignore when offline tile directory has no valid .pmtiles or outside Tauri
+    }
+  }
+
+  void discoverTauriOfflinePmtiles();
+
   Object.assign(actions, {
     setCustomDemControlsState,
     sendCustomDemZeroCopy,
@@ -803,5 +880,7 @@ export function initTerrainUploadController(ctx: AppContext): void {
     onDragLeave,
     onDropFile,
     decodeTileFile,
+    loadPmtilesArchiveFile,
+    unloadPmtilesArchive,
   });
 }

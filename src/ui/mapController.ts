@@ -22,16 +22,112 @@ import {
   getAirGapOfflineOnly,
   isExternalHttpUrl,
 } from './worldTileLayer';
+import {
+  resolveOfflineWorldBasemapUrl,
+  type OfflinePmtilesSourceInfo,
+} from '../core/offlineWorldBasemap';
 
 export const DEFAULT_REMOTE_RASTER_MAXZOOM = 15;
 export const DEFAULT_MAPLIBRE_MIN_ZOOM = 4;
-export const DEFAULT_MAPLIBRE_MAX_ZOOM = 18;
+export const DEFAULT_MAPLIBRE_MAX_ZOOM = 22;
+
+let sharedPmtilesProtocol: any = null;
+const registeredMapLibreInstances = new WeakSet<object>();
+
+export async function ensureMapLibrePmtilesProtocol(
+  maplibreglObj: { addProtocol?: (scheme: string, handler: any) => void } | null | undefined,
+  pmtilesInfo?: OfflinePmtilesSourceInfo | null
+): Promise<void> {
+  if (!sharedPmtilesProtocol) {
+    const { Protocol } = await import('pmtiles');
+    sharedPmtilesProtocol = new Protocol();
+  }
+  if (pmtilesInfo?.archive && typeof sharedPmtilesProtocol.add === 'function') {
+    const arch = pmtilesInfo.archive as { source?: { getKey?: () => string } };
+    if (arch.source && typeof arch.source.getKey === 'function') {
+      sharedPmtilesProtocol.add(arch);
+    }
+  }
+  if (
+    maplibreglObj &&
+    typeof maplibreglObj.addProtocol === 'function' &&
+    !registeredMapLibreInstances.has(maplibreglObj)
+  ) {
+    maplibreglObj.addProtocol('pmtiles', sharedPmtilesProtocol.tile);
+    registeredMapLibreInstances.add(maplibreglObj);
+  }
+}
 
 export interface MapLibreStyleOptions {
   readonly airGapOfflineOnly?: boolean;
   readonly rasterTiles?: readonly string[];
   readonly attribution?: string;
   readonly maxzoom?: number;
+  readonly offlineWorldUrl?: string;
+  readonly pmtiles?: OfflinePmtilesSourceInfo | null;
+}
+
+function buildPmtilesVectorLayers(sourceId: string): Record<string, any>[] {
+  return [
+    {
+      id: 'pmtiles-water',
+      type: 'fill',
+      source: sourceId,
+      'source-layer': 'water',
+      paint: { 'fill-color': '#070d17' },
+    },
+    {
+      id: 'pmtiles-earth',
+      type: 'fill',
+      source: sourceId,
+      'source-layer': 'earth',
+      paint: { 'fill-color': '#111827' },
+    },
+    {
+      id: 'pmtiles-landuse',
+      type: 'fill',
+      source: sourceId,
+      'source-layer': 'landuse',
+      paint: { 'fill-color': '#162032', 'fill-opacity': 0.55 },
+    },
+    {
+      id: 'pmtiles-buildings',
+      type: 'fill',
+      source: sourceId,
+      'source-layer': 'buildings',
+      minzoom: 13,
+      paint: { 'fill-color': '#1e293b', 'fill-opacity': 0.75 },
+    },
+    {
+      id: 'pmtiles-roads',
+      type: 'line',
+      source: sourceId,
+      'source-layer': 'roads',
+      paint: { 'line-color': '#334155', 'line-width': 1.1 },
+    },
+    {
+      id: 'pmtiles-boundaries',
+      type: 'line',
+      source: sourceId,
+      'source-layer': 'boundaries',
+      paint: { 'line-color': '#475569', 'line-width': 1.0, 'line-dasharray': [4, 2] },
+    },
+    {
+      id: 'pmtiles-places',
+      type: 'symbol',
+      source: sourceId,
+      'source-layer': 'places',
+      layout: {
+        'text-field': ['coalesce', ['get', 'name'], ''],
+        'text-size': 11,
+      },
+      paint: {
+        'text-color': '#94a3b8',
+        'text-halo-color': '#070d17',
+        'text-halo-width': 1,
+      },
+    },
+  ];
 }
 
 export function buildOfflineSafeMapStyle(options: MapLibreStyleOptions = {}): Record<string, any> {
@@ -46,14 +142,100 @@ export function buildOfflineSafeMapStyle(options: MapLibreStyleOptions = {}): Re
   const bgLayer = {
     id: 'airgap-bg',
     type: 'background',
-    paint: { 'background-color': '#0b1017' },
+    paint: { 'background-color': '#070d17' },
   };
+
+  const offlineWorldUrl = options.offlineWorldUrl ?? resolveOfflineWorldBasemapUrl();
+  const sources: Record<string, any> = {
+    'offline-world': {
+      type: 'geojson',
+      data: offlineWorldUrl,
+    },
+  };
+  const layers: Record<string, any>[] = [
+    bgLayer,
+    {
+      id: 'offline-world-land',
+      type: 'fill',
+      source: 'offline-world',
+      filter: ['==', ['get', 'kind'], 'land'],
+      paint: { 'fill-color': '#111827' },
+    },
+    {
+      id: 'offline-world-coastline',
+      type: 'line',
+      source: 'offline-world',
+      filter: ['==', ['get', 'kind'], 'land'],
+      paint: { 'line-color': '#2e425c', 'line-width': 1.25 },
+    },
+    {
+      id: 'offline-world-borders',
+      type: 'line',
+      source: 'offline-world',
+      filter: ['==', ['get', 'kind'], 'border'],
+      paint: { 'line-color': '#334155', 'line-width': 0.9, 'line-dasharray': [4, 3] },
+    },
+    {
+      id: 'offline-world-cities',
+      type: 'circle',
+      source: 'offline-world',
+      filter: ['==', ['get', 'kind'], 'city'],
+      paint: { 'circle-color': '#38bdf8', 'circle-radius': 2.5, 'circle-opacity': 0.85 },
+    },
+    {
+      id: 'offline-world-city-labels',
+      type: 'symbol',
+      source: 'offline-world',
+      filter: ['==', ['get', 'kind'], 'city'],
+      layout: {
+        'text-field': ['get', 'name'],
+        'text-size': 10,
+        'text-offset': [0.6, 0],
+        'text-anchor': 'left',
+        'text-allow-overlap': false,
+      },
+      paint: {
+        'text-color': '#94a3b8',
+        'text-halo-color': '#070d17',
+        'text-halo-width': 1,
+      },
+    },
+  ];
+
+  const pmtiles = options.pmtiles ?? null;
+  if (pmtiles) {
+    if (pmtiles.kind === 'raster') {
+      sources['pmtiles-raster'] = {
+        type: 'raster',
+        url: pmtiles.sourceUrl,
+        tileSize: 256,
+        maxzoom: pmtiles.maxZoom,
+      };
+      layers.push({
+        id: 'pmtiles-raster-layer',
+        type: 'raster',
+        source: 'pmtiles-raster',
+      });
+    } else {
+      sources['pmtiles-vector'] = {
+        type: 'vector',
+        url: pmtiles.sourceUrl,
+        maxzoom: pmtiles.maxZoom,
+      };
+      layers.push(...buildPmtilesVectorLayers('pmtiles-vector'));
+    }
+    return {
+      version: 8,
+      sources,
+      layers,
+    };
+  }
 
   if (allowedTiles.length === 0) {
     return {
       version: 8,
-      sources: {},
-      layers: [bgLayer],
+      sources,
+      layers,
     };
   }
 
@@ -65,25 +247,23 @@ export function buildOfflineSafeMapStyle(options: MapLibreStyleOptions = {}): Re
     ? Math.min(DEFAULT_REMOTE_RASTER_MAXZOOM, requestedMaxZoom ?? DEFAULT_REMOTE_RASTER_MAXZOOM)
     : (requestedMaxZoom ?? DEFAULT_MAPLIBRE_MAX_ZOOM);
 
+  sources['maplibre-satellite'] = {
+    type: 'raster',
+    tiles: [...allowedTiles],
+    tileSize: 256,
+    maxzoom: resolvedMaxZoom,
+    attribution: options.attribution || DEFAULT_WORLD_SATELLITE_ATTRIBUTION,
+  };
+  layers.push({
+    id: 'maplibre-satellite-layer',
+    type: 'raster',
+    source: 'maplibre-satellite',
+  });
+
   return {
     version: 8,
-    sources: {
-      'maplibre-satellite': {
-        type: 'raster',
-        tiles: [...allowedTiles],
-        tileSize: 256,
-        maxzoom: resolvedMaxZoom,
-        attribution: options.attribution || DEFAULT_WORLD_SATELLITE_ATTRIBUTION,
-      },
-    },
-    layers: [
-      bgLayer,
-      {
-        id: 'maplibre-satellite-layer',
-        type: 'raster',
-        source: 'maplibre-satellite',
-      },
-    ],
+    sources,
+    layers,
   };
 }
 

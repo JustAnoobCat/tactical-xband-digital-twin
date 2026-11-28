@@ -39,6 +39,7 @@ export interface CartographicOverlayParams {
   readonly biomeId?: BiomeId;
   readonly originLatDeg?: number;
   readonly originLonDeg?: number;
+  readonly nativeMaxZoom?: number;
   readonly screenToWorld?: (sx: number, sy: number) => { x: number; y: number };
   readonly worldToScreen?: (wx: number, wy: number) => { x: number; y: number };
 }
@@ -123,6 +124,18 @@ export function computeWebMercatorZoomLevel(
   const z = Math.log2((156543.03392 * Math.cos(latRad)) / Math.max(metersPerPixel, 1e-4));
   if (!Number.isFinite(z)) return 0;
   return Math.max(0, Math.min(22, z));
+}
+
+export function formatZoomBadgeLabel(
+  zoomZ: number,
+  nativeMaxZoom: number = 15
+): string {
+  const safeZ = Number.isFinite(zoomZ) ? Math.max(0, Math.min(22, zoomZ)) : 0;
+  const base = `ZOOM Z${safeZ.toFixed(1)}`;
+  if (Number.isFinite(nativeMaxZoom) && safeZ > nativeMaxZoom) {
+    return `${base} · DIG`;
+  }
+  return base;
 }
 
 /**
@@ -402,7 +415,7 @@ export function drawCartographicOverlays(
   // 4. Crisp Web Mercator Zoom Level Badge alongside Scale Bar
   // ==========================================================================
   const zoomZ = computeWebMercatorZoomLevel(mpp, originLatDeg ?? GEODESY_ORIGIN_LAT_DEG);
-  const zoomLabel = `ZOOM Z${zoomZ.toFixed(1)}`;
+  const zoomLabel = formatZoomBadgeLabel(zoomZ, params.nativeMaxZoom ?? 15);
   ctx.font = `600 10px ${MONO_FONT}`;
   const labelW =
     typeof ctx.measureText === 'function' ? ctx.measureText(zoomLabel).width : zoomLabel.length * 6;

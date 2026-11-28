@@ -18,6 +18,12 @@ import {
 import type { BiomeId } from '../core/biomePhysics';
 import { BIOME_DEM_METADATA } from '../core/terrain';
 import type { RadarViewport } from './controllers/radar2dRenderer';
+import {
+  drawOfflineWorldBasemapOnCanvas,
+  getCachedOfflineWorldBasemap,
+  loadOfflineWorldBasemap,
+  type OfflinePmtilesArchiveLike,
+} from '../core/offlineWorldBasemap';
 
 export interface SectorTheaterTarget {
   readonly sectorKey: string;
@@ -102,7 +108,7 @@ const MAX_MERCATOR_LAT_DEG = 85.05112878;
 export const MAX_VISIBLE_TILES_PER_FRAME = 48;
 const MIN_WORLD_TILE_ZOOM = 2;
 export const DEFAULT_MAX_NATIVE_TILE_ZOOM = 15;
-const MAX_WORLD_TILE_ZOOM = 18;
+export const MAX_WORLD_TILE_ZOOM = 22;
 const TILE_ERROR_RETRY_COOLDOWN_MS = 30_000;
 const DEFAULT_WORLD_TILE_CACHE_SIZE = 64;
 const DEFAULT_TERRARIUM_SCRATCH_PIXELS = 65536;
@@ -498,7 +504,7 @@ export type WorldTileRenderMode = 'radar-terrarium' | 'raster';
 
 interface CachedTileEntry {
   status: 'loading' | 'loaded' | 'error';
-  source: HTMLCanvasElement | HTMLImageElement;
+  source: HTMLCanvasElement | HTMLImageElement | ImageBitmap;
   width: number;
   height: number;
   lastUsed: number;
@@ -548,13 +554,17 @@ export function computeOverzoomTilePlan(
   }
 
   const dz = safeTargetZ - safeMaxZ;
-  const fetchX = targetX >> dz;
-  const fetchY = targetY >> dz;
-  const scaleDiv = 1 << dz;
-  const subX = targetX - (fetchX << dz);
-  const subY = targetY - (fetchY << dz);
-  const sw = tileWidth / scaleDiv;
-  const sh = tileHeight / scaleDiv;
+  const fetchX = dz >= 30 ? 0 : (targetX >> dz);
+  const fetchY = dz >= 30 ? 0 : (targetY >> dz);
+  const scaleDiv = Math.pow(2, dz);
+  const subX = dz >= 30 ? 0 : (targetX - (fetchX << dz));
+  const subY = dz >= 30 ? 0 : (targetY - (fetchY << dz));
+  const rawSw = tileWidth / scaleDiv;
+  const rawSh = tileHeight / scaleDiv;
+  const sw = Math.max(1, rawSw);
+  const sh = Math.max(1, rawSh);
+  const sx = Math.max(0, Math.min(tileWidth - sw, subX * rawSw));
+  const sy = Math.max(0, Math.min(tileHeight - sh, subY * rawSh));
 
   return {
     targetZ: safeTargetZ,
@@ -563,8 +573,8 @@ export function computeOverzoomTilePlan(
     fetchZ: safeMaxZ,
     fetchX,
     fetchY,
-    sx: subX * sw,
-    sy: subY * sh,
+    sx,
+    sy,
     sw,
     sh,
   };
@@ -601,6 +611,9 @@ export class WorldTileLayer {
   private accessTick = 0;
   private loadGeneration = 0;
   private pendingNotify = false;
+  private offlinePmtilesArchive: OfflinePmtilesArchiveLike | null = null;
+  private offlinePmtilesMaxZoom: number | null = null;
+  private offlineBasemapLoadStarted = false;
 
   constructor(options: WorldTileLayerOptions = {}) {
     this.renderMode = options.renderMode ?? 'radar-terrarium';
@@ -612,7 +625,7 @@ export class WorldTileLayer {
     this.maxCacheSize = options.maxCacheSize ?? DEFAULT_WORLD_TILE_CACHE_SIZE;
     this.maxNativeZoom =
       options.maxNativeZoom !== undefined && Number.isFinite(options.maxNativeZoom)
-        ? Math.max(MIN_WORLD_TILE_ZOOM, Math.min(20, Math.floor(options.maxNativeZoom)))
+        ? Math.max(MIN_WORLD_TILE_ZOOM, Math.min(MAX_WORLD_TILE_ZOOM, Math.floor(options.maxNativeZoom)))
         : DEFAULT_MAX_NATIVE_TILE_ZOOM;
     this.opacity = options.opacity ?? 0.96;
     this.allowExternalTilesOption = options.allowExternalTiles;
@@ -670,11 +683,35 @@ export class WorldTileLayer {
 
   public setMaxNativeZoom(maxNativeZoom: number): void {
     if (!Number.isFinite(maxNativeZoom)) return;
-    const clamped = Math.max(MIN_WORLD_TILE_ZOOM, Math.min(20, Math.floor(maxNativeZoom)));
+    const clamped = Math.max(MIN_WORLD_TILE_ZOOM, Math.min(MAX_WORLD_TILE_ZOOM, Math.floor(maxNativeZoom)));
     if (clamped !== this.maxNativeZoom) {
       this.maxNativeZoom = clamped;
       this.clear();
     }
+  }
+
+  public setOfflinePmtilesArchive(
+    archive: OfflinePmtilesArchiveLike | null,
+    nativeMaxZoom?: number
+  ): void {
+    this.offlinePmtilesArchive = archive;
+    if (archive && nativeMaxZoom !== undefined && Number.isFinite(nativeMaxZoom)) {
+      const clamped = Math.max(MIN_WORLD_TILE_ZOOM, Math.min(MAX_WORLD_TILE_ZOOM, Math.floor(nativeMaxZoom)));
+      this.offlinePmtilesMaxZoom = clamped;
+      this.maxNativeZoom = clamped;
+    } else if (!archive) {
+      this.offlinePmtilesMaxZoom = null;
+      this.maxNativeZoom = DEFAULT_MAX_NATIVE_TILE_ZOOM;
+    }
+    this.clear();
+  }
+
+  public hasOfflinePmtilesArchive(): boolean {
+    return this.offlinePmtilesArchive !== null;
+  }
+
+  public getActiveNativeMaxZoom(): number {
+    return this.offlinePmtilesMaxZoom ?? this.maxNativeZoom;
   }
 
   public setOrigin(latDeg: number, lonDeg: number): void {
@@ -724,23 +761,32 @@ export class WorldTileLayer {
       width?: number;
       height?: number;
       getContext?: unknown;
+      close?: () => void;
       src?: string;
       onload?: unknown;
       onerror?: unknown;
     };
-    const isCanvasLike =
-      typeof src.getContext === 'function' ||
-      (typeof HTMLCanvasElement !== 'undefined' && entry.source instanceof HTMLCanvasElement) ||
-      (!('src' in src) && typeof src.width === 'number' && typeof src.height === 'number');
-    if (isCanvasLike) {
-      src.width = 0;
-      src.height = 0;
-    } else if ('src' in src) {
+    if (typeof src.close === 'function') {
       try {
-        src.onload = null;
-        src.onerror = null;
+        src.close();
       } catch {
-        // Ignore read-only mock properties
+        // Ignore already-closed ImageBitmap
+      }
+    } else {
+      const isCanvasLike =
+        typeof src.getContext === 'function' ||
+        (typeof HTMLCanvasElement !== 'undefined' && entry.source instanceof HTMLCanvasElement) ||
+        (!('src' in src) && typeof src.width === 'number' && typeof src.height === 'number');
+      if (isCanvasLike) {
+        src.width = 0;
+        src.height = 0;
+      } else if ('src' in src) {
+        try {
+          src.onload = null;
+          src.onerror = null;
+        } catch {
+          // Ignore read-only mock properties
+        }
       }
     }
     entry.width = 0;
@@ -828,24 +874,41 @@ export class WorldTileLayer {
     return false;
   }
 
+  private async decodePmtilesImage(data: ArrayBuffer): Promise<ImageBitmap | HTMLImageElement | null> {
+    if (typeof Blob === 'undefined') return null;
+    const blob = new Blob([data]);
+    if (typeof createImageBitmap === 'function') {
+      try {
+        return await createImageBitmap(blob);
+      } catch {
+        // Fallback to HTMLImageElement
+      }
+    }
+    if (typeof Image !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      return await new Promise((resolve) => {
+        const objUrl = URL.createObjectURL(blob);
+        const img = new Image();
+        img.onload = () => {
+          URL.revokeObjectURL(objUrl);
+          resolve(img);
+        };
+        img.onerror = () => {
+          URL.revokeObjectURL(objUrl);
+          resolve(null);
+        };
+        img.src = objUrl;
+      });
+    }
+    return null;
+  }
+
   public draw(
     ctx: CanvasRenderingContext2D,
     viewport: RadarViewport,
     onTileLoaded?: () => void
   ): number {
-    if (typeof Image === 'undefined') return 0;
-    const tiles = computeVisibleWorldTiles(viewport, {
-      latDeg: this.originLatDeg,
-      lonDeg: this.originLonDeg,
-    });
-    if (tiles.length === 0) return 0;
-
     const canFetchExternal = this.isExternalTilesAllowed();
-    const nowMs = Date.now();
-    let drawnCount = 0;
-    ctx.save();
-    ctx.imageSmoothingEnabled = true;
-    ctx.globalAlpha = this.opacity;
+    const hasPmtiles = this.offlinePmtilesArchive !== null;
 
     const triggerNotify = () => {
       if (!onTileLoaded || this.pendingNotify) return;
@@ -861,6 +924,41 @@ export class WorldTileLayer {
       }
     };
 
+    if (!hasPmtiles && !canFetchExternal) {
+      const cachedOffline = getCachedOfflineWorldBasemap();
+      if (cachedOffline) {
+        return drawOfflineWorldBasemapOnCanvas(
+          ctx,
+          viewport,
+          { latDeg: this.originLatDeg, lonDeg: this.originLonDeg },
+          cachedOffline
+        );
+      }
+      if (!this.offlineBasemapLoadStarted) {
+        this.offlineBasemapLoadStarted = true;
+        void loadOfflineWorldBasemap().then((loaded) => {
+          if (loaded) {
+            this.loadGeneration++;
+            triggerNotify();
+          }
+        });
+      }
+      return 0;
+    }
+
+    if (!hasPmtiles && typeof Image === 'undefined') return 0;
+    const tiles = computeVisibleWorldTiles(viewport, {
+      latDeg: this.originLatDeg,
+      lonDeg: this.originLonDeg,
+    });
+    if (tiles.length === 0) return 0;
+
+    const nowMs = Date.now();
+    let drawnCount = 0;
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.globalAlpha = this.opacity;
+
     for (const tile of tiles) {
       const plan = computeOverzoomTilePlan(tile.z, tile.tx, tile.ty, this.maxNativeZoom, 256);
       const fetchKey = `${plan.fetchZ}/${plan.fetchX}/${plan.fetchY}`;
@@ -870,7 +968,73 @@ export class WorldTileLayer {
         typeof entry.errorTimestampMs === 'number' &&
         nowMs - entry.errorTimestampMs >= TILE_ERROR_RETRY_COOLDOWN_MS;
 
-      if ((!entry || canRetryError) && canFetchExternal) {
+      if ((!entry || canRetryError) && hasPmtiles && this.offlinePmtilesArchive) {
+        const placeholderSource =
+          typeof HTMLCanvasElement !== 'undefined' && typeof document !== 'undefined'
+            ? document.createElement('canvas')
+            : ({} as HTMLCanvasElement);
+        entry = {
+          status: 'loading',
+          source: placeholderSource,
+          width: 0,
+          height: 0,
+          lastUsed: ++this.accessTick,
+        };
+        this.cache.set(fetchKey, entry);
+        this.evictIfNeeded();
+        const capturedEntry = entry;
+        const capturedKey = fetchKey;
+        const capturedGeneration = this.loadGeneration;
+        const archive = this.offlinePmtilesArchive;
+        void archive
+          .getZxy(plan.fetchZ, plan.fetchX, plan.fetchY)
+          .then(async (tileResp) => {
+            if (
+              capturedGeneration !== this.loadGeneration ||
+              this.cache.get(capturedKey) !== capturedEntry
+            ) {
+              return;
+            }
+            if (!tileResp || !tileResp.data || tileResp.data.byteLength === 0) {
+              capturedEntry.status = 'error';
+              capturedEntry.errorTimestampMs = Date.now();
+              return;
+            }
+            const decoded = await this.decodePmtilesImage(tileResp.data);
+            if (
+              capturedGeneration !== this.loadGeneration ||
+              this.cache.get(capturedKey) !== capturedEntry
+            ) {
+              if (decoded && 'close' in decoded && typeof decoded.close === 'function') {
+                decoded.close();
+              }
+              return;
+            }
+            if (!decoded) {
+              capturedEntry.status = 'error';
+              capturedEntry.errorTimestampMs = Date.now();
+              return;
+            }
+            capturedEntry.source = decoded;
+            capturedEntry.width =
+              'naturalWidth' in decoded ? decoded.naturalWidth || 256 : decoded.width || 256;
+            capturedEntry.height =
+              'naturalHeight' in decoded ? decoded.naturalHeight || 256 : decoded.height || 256;
+            capturedEntry.status = 'loaded';
+            capturedEntry.errorTimestampMs = undefined;
+            triggerNotify();
+          })
+          .catch(() => {
+            if (
+              capturedGeneration !== this.loadGeneration ||
+              this.cache.get(capturedKey) !== capturedEntry
+            ) {
+              return;
+            }
+            capturedEntry.status = 'error';
+            capturedEntry.errorTimestampMs = Date.now();
+          });
+      } else if ((!entry || canRetryError) && canFetchExternal && typeof Image !== 'undefined') {
         const img = new Image();
         img.crossOrigin = 'anonymous';
         entry = { status: 'loading', source: img, width: 0, height: 0, lastUsed: ++this.accessTick };

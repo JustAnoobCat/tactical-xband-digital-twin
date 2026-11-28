@@ -3524,6 +3524,17 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
     byId('btn-unload-custom-dem')?.addEventListener('click', () =>
       (window as any).unloadCustomTerrain?.()
     );
+    byId('pmtilesFileInput')?.addEventListener('change', (e: any) => {
+      const file = e.currentTarget.files?.[0];
+      e.currentTarget.value = '';
+      if (file) void actions.loadPmtilesArchiveFile?.(file);
+    });
+    byId('btn-load-pmtiles')?.addEventListener('click', () =>
+      byId('pmtilesFileInput')?.click()
+    );
+    byId('btn-unload-pmtiles')?.addEventListener('click', () =>
+      actions.unloadPmtilesArchive?.()
+    );
     byId('btn-clear-offline-packs')?.addEventListener('click', async () => {
       await offlinePackStore.clearAll();
       const tauriList = actions.invokeTauriOfflineIpc('list_offline_tiles');

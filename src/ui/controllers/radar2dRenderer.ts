@@ -959,6 +959,8 @@ export function createRadar2dRenderer(deps: Radar2dRendererDeps) {
     const tileLoadGen = worldTileLayer?.getLoadGeneration?.() ?? 0;
     const tileLoadedCnt = worldTileLayer?.getLoadedTileCount?.() ?? 0;
     const airGap = worldTileLayer?.isAirGapOfflineOnly?.() ?? false;
+    const hasPmtiles = worldTileLayer?.hasOfflinePmtilesArchive?.() ? 1 : 0;
+    const nativeMaxZoom = worldTileLayer?.getActiveNativeMaxZoom?.() ?? 15;
     const boundsSig = activeBoundsForCarto
       ? `${activeBoundsForCarto.centerLatDeg ?? ''},${activeBoundsForCarto.centerLonDeg ?? ''},${activeBoundsForCarto.minX ?? ''},${activeBoundsForCarto.maxX ?? ''},${activeBoundsForCarto.minY ?? ''},${activeBoundsForCarto.maxY ?? ''},${activeBoundsForCarto.halfWidthM ?? ''},${activeBoundsForCarto.halfHeightM ?? ''}`
       : '';
@@ -982,6 +984,8 @@ export function createRadar2dRenderer(deps: Radar2dRendererDeps) {
       tileLoadGen,
       tileLoadedCnt,
       airGap ? 1 : 0,
+      hasPmtiles,
+      nativeMaxZoom,
       visTerrainDem ? 1 : 0,
       opTerrainDem,
       visDemBoundary ? 1 : 0,
@@ -1005,7 +1009,7 @@ export function createRadar2dRenderer(deps: Radar2dRendererDeps) {
           )
         : null;
 
-      if (isSatelliteTerrainMode && worldTileLayer) {
+      if ((isSatelliteTerrainMode || hasPmtiles) && worldTileLayer) {
         const fullyCoveredByDem = Boolean(
           terrainBounds &&
           terrainBounds.isRealMode &&
@@ -1092,6 +1096,7 @@ export function createRadar2dRenderer(deps: Radar2dRendererDeps) {
         biomeId: activeBiomeIdForCarto,
         originLatDeg: activeBoundsForCarto?.centerLatDeg ?? worldTileLayer?.getOrigin?.()?.latDeg,
         originLonDeg: activeBoundsForCarto?.centerLonDeg ?? worldTileLayer?.getOrigin?.()?.lonDeg,
+        nativeMaxZoom,
         screenToWorld: (sx, sy) => {
           const pt = screenToWorld(sx, sy, w, h);
           return { x: pt.xM, y: pt.yM };

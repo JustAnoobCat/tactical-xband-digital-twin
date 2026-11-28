@@ -49,7 +49,7 @@ import {
 import { initMissionIoController } from '../ui/controllers/missionIoController.ts';
 import { initCommandPaletteController } from '../ui/controllers/commandPaletteController.ts';
 import { createDashboardAndAuthoringController } from '../ui/controllers/dashboardAndAuthoringController.ts';
-import { computeWebMercatorZoomLevel } from '../ui/cartographyRenderer.ts';
+import { computeWebMercatorZoomLevel, formatZoomBadgeLabel } from '../ui/cartographyRenderer.ts';
 import { BIOME_DEM_METADATA } from '../core/terrain.ts';
 import { shouldDeferSelectMutation } from '../ui/controllers/telemetryDomUpdaters.ts';
 
@@ -2334,7 +2334,11 @@ export function initDashboardRenderOrchestrator(ctx: AppContext) {
       z = computeWebMercatorZoomLevel(1 / Math.max(1e-6, geom.scale), originLat);
     }
 
-    const nextText = `ZOOM Z${z.toFixed(1)}`;
+    const activeNativeMaxZoom =
+      state.activePmtilesSource?.maxZoom ??
+      actions.getRadarWorldTileLayer?.()?.getActiveNativeMaxZoom?.() ??
+      15;
+    const nextText = formatZoomBadgeLabel(z, activeNativeMaxZoom);
     if (nextText !== lastZoomHudText) {
       lastZoomHudText = nextText;
       badge.textContent = nextText;
