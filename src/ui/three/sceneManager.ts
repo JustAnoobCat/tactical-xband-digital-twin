@@ -12,6 +12,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import {
   CAMERA_PRESETS,
   CameraPresetConfig,
+  GpuBackendType,
   StageViewMode,
   TerrainMeshDataPayload,
   TerrainMeshResolution,
@@ -31,6 +32,24 @@ import {
 import { isObjectVisibleInHierarchy, TacticalEntityManager } from './tacticalEntityManager';
 import { MAX_ACTIVE_GROUND_NODES } from '../../shared/constants';
 
+interface WebGpuRendererLike {
+  readonly domElement: HTMLCanvasElement;
+  setPixelRatio(value: number): void;
+  setSize(width: number, height: number, updateStyle?: boolean): void;
+  setClearColor?(color: number, alpha?: number): void;
+  outputColorSpace?: THREE.ColorSpace;
+  render(scene: THREE.Scene, camera: THREE.Camera): void;
+  dispose(): void;
+  init(): Promise<unknown>;
+  readonly info?: { readonly render?: { readonly calls?: number } };
+}
+
+interface NavigatorWithGpu {
+  readonly gpu?: {
+    requestAdapter(options?: { powerPreference?: 'high-performance' | 'low-power' }): Promise<unknown | null>;
+  };
+}
+
 export class ThreeSceneManager {
   public readonly renderer: THREE.WebGLRenderer;
   public readonly scene: THREE.Scene;
@@ -39,8 +58,18 @@ export class ThreeSceneManager {
   public readonly container: HTMLElement;
   public readonly canvas: HTMLCanvasElement;
   public readonly tacticalEntityManager: TacticalEntityManager;
-  public readonly controls: OrbitControls | null = null;
+  public controls: OrbitControls | null = null;
   public isWebGpuAvailable: boolean = false;
+
+  private activeGpuBackend: GpuBackendType = 'webgl2';
+  private webgpuRenderer: WebGpuRendererLike | null = null;
+  private activeCanvas: HTMLCanvasElement;
+  private isDisposed: boolean = false;
+  private readonly antialiasEnabled: boolean;
+  private readonly maxPixelRatioCap: number;
+  private readonly clearColorHex: number;
+  private readonly clearAlphaVal: number;
+  private readonly onGpuBackendChange?: (backend: GpuBackendType) => void;
 
   private static readonly DRAG_THRESHOLD_PX: number = 5.0;
   private isPointerDragging: boolean = false;
@@ -99,12 +128,18 @@ export class ThreeSceneManager {
       this.container.appendChild(this.canvas);
     }
 
-    const maxPr = Math.min(config.maxPixelRatio ?? 1.25, 1.25);
-    const pixelRatio = Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, maxPr);
+    this.activeCanvas = this.canvas;
+    this.antialiasEnabled = config.antialias ?? false;
+    this.maxPixelRatioCap = Math.min(config.maxPixelRatio ?? 1.25, 1.25);
+    this.clearColorHex = config.clearColor ?? 0x080c10;
+    this.clearAlphaVal = config.clearAlpha ?? 1.0;
+    this.onGpuBackendChange = config.onGpuBackendChange;
+
+    const pixelRatio = Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, this.maxPixelRatioCap);
 
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
-      antialias: config.antialias ?? false,
+      antialias: this.antialiasEnabled,
       alpha: false,
       powerPreference: config.powerPreference ?? 'high-performance',
       stencil: false,
@@ -112,9 +147,9 @@ export class ThreeSceneManager {
     this.renderer.shadowMap.enabled = false;
 
     this.renderer.setPixelRatio(pixelRatio);
-    this.renderer.setClearColor(config.clearColor ?? 0x080c10, config.clearAlpha ?? 1.0);
+    this.renderer.setClearColor(this.clearColorHex, this.clearAlphaVal);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.checkWebGpuSupport();
+    this.activeGpuBackend = this.detectInitialGpuBackend();
 
     // 2. Initialize Scene & Root Camera (Camera is in Three.js root space)
     this.scene = new THREE.Scene();
@@ -127,39 +162,7 @@ export class ThreeSceneManager {
     this.applyCameraPreset(CAMERA_PRESETS.TACTICAL);
 
     // Initialize interactive OrbitControls for tactical 3D map navigation (M6.2.3-A)
-    try {
-      this.controls = new OrbitControls(this.camera, this.canvas);
-      this.controls.addEventListener('change', () => {
-        this.isSceneDirty = true;
-      });
-      this.controls.addEventListener('start', () => {
-        this.renderer.setPixelRatio(1.0);
-        this.isSceneDirty = true;
-      });
-      this.controls.addEventListener('end', () => {
-        const pr = Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, 1.25);
-        this.renderer.setPixelRatio(pr);
-        this.isSceneDirty = true;
-      });
-      this.controls.target.copy(CAMERA_PRESETS.TACTICAL.target);
-      this.controls.enableDamping = true;
-      this.controls.dampingFactor = 0.05;
-      this.controls.screenSpacePanning = true;
-      this.controls.minDistance = 3000.0;     // 3 km minimum zoom prevents surface penetration
-      this.controls.maxDistance = 300000.0;   // 300 km maximum zoom keeps theater visible
-      this.controls.maxPolarAngle = Math.PI / 2 - 0.05; // ~87 deg strictly prevents orbiting below horizon
-      this.controls.minPolarAngle = 0.05;     // prevents gimbal singularity at direct nadir
-      this.controls.mouseButtons = {
-        LEFT: THREE.MOUSE.ROTATE,
-        MIDDLE: THREE.MOUSE.PAN,
-        RIGHT: THREE.MOUSE.PAN,
-      };
-      this.controls.enabled = (this.viewMode === '3d');
-      this.controls.update();
-    } catch (err) {
-      console.warn('[ThreeSceneManager] Failed to initialize OrbitControls:', err);
-      this.controls = null;
-    }
+    this.controls = this.createOrbitControls(this.activeCanvas, CAMERA_PRESETS.TACTICAL.target);
 
     // 3. Initialize worldGroup with approved coordinate rotation: -PI/2 around X
     // Inside worldGroup:
@@ -200,6 +203,105 @@ export class ThreeSceneManager {
 
     // Initial sizing
     this.handleResize(initialWidth, initialHeight);
+
+    // Probe WebGPU asynchronously and upgrade transparently when compatible;
+    // falls back automatically to WebGL2 on headless/SwiftShader/WebKitGTK.
+    this.checkWebGpuSupport();
+  }
+
+  private createOrbitControls(targetCanvas: HTMLCanvasElement, targetVec: THREE.Vector3): OrbitControls | null {
+    try {
+      const controls = new OrbitControls(this.camera, targetCanvas);
+      controls.addEventListener('change', () => {
+        this.isSceneDirty = true;
+      });
+      controls.addEventListener('start', () => {
+        this.renderer.setPixelRatio(1.0);
+        if (this.webgpuRenderer) {
+          this.webgpuRenderer.setPixelRatio(1.0);
+        }
+        this.isSceneDirty = true;
+      });
+      controls.addEventListener('end', () => {
+        const pr = Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, this.maxPixelRatioCap);
+        this.renderer.setPixelRatio(pr);
+        if (this.webgpuRenderer) {
+          this.webgpuRenderer.setPixelRatio(pr);
+        }
+        this.isSceneDirty = true;
+      });
+      controls.target.copy(targetVec);
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.05;
+      controls.screenSpacePanning = true;
+      controls.minDistance = 3000.0;
+      controls.maxDistance = 300000.0;
+      controls.maxPolarAngle = Math.PI / 2 - 0.05;
+      controls.minPolarAngle = 0.05;
+      controls.mouseButtons = {
+        LEFT: THREE.MOUSE.ROTATE,
+        MIDDLE: THREE.MOUSE.PAN,
+        RIGHT: THREE.MOUSE.PAN,
+      };
+      controls.enabled = this.viewMode === '3d';
+      controls.update();
+      return controls;
+    } catch (err) {
+      console.warn('[ThreeSceneManager] Failed to initialize OrbitControls:', err);
+      return null;
+    }
+  }
+
+  private setActivePixelRatio(pr: number): void {
+    if (this.webgpuRenderer) {
+      this.webgpuRenderer.setPixelRatio(pr);
+    } else {
+      this.renderer.setPixelRatio(pr);
+    }
+  }
+
+  private detectInitialGpuBackend(): GpuBackendType {
+    if (typeof window === 'undefined' || typeof document === 'undefined') {
+      return 'headless';
+    }
+    try {
+      const gl = this.renderer.getContext();
+      if (!gl) return 'headless';
+      if (typeof gl.getParameter === 'function') {
+        const versionStr = String(gl.getParameter(0x1f02) ?? '');
+        if (versionStr.includes('Mock')) {
+          return 'headless';
+        }
+      }
+      return 'webgl2';
+    } catch {
+      return 'headless';
+    }
+  }
+
+  public getActiveGpuBackend(): GpuBackendType {
+    return this.activeGpuBackend;
+  }
+
+  public hasIncompatibleCustomGlslShaders(): boolean {
+    let hasRawGlsl = false;
+    this.scene.traverse((obj) => {
+      if (hasRawGlsl) return;
+      if (obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.Points) {
+        const mat = obj.material;
+        if (Array.isArray(mat)) {
+          for (const m of mat) {
+            if (m instanceof THREE.ShaderMaterial || m instanceof THREE.RawShaderMaterial) {
+              hasRawGlsl = true;
+              break;
+            }
+          }
+        } else if (mat instanceof THREE.ShaderMaterial || mat instanceof THREE.RawShaderMaterial) {
+          hasRawGlsl = true;
+        }
+      }
+    });
+    return hasRawGlsl;
   }
 
   /**
@@ -336,8 +438,42 @@ export class ThreeSceneManager {
    * Differentiates drags (orbit/pan) from genuine clicks (terminal selection)
    * using an explicit 5 px movement threshold.
    */
-  private setupPointerListeners(): void {
-    if (this.canvas && typeof this.canvas.addEventListener === 'function') {
+  private detachPointerListenersFrom(targetCanvas: HTMLCanvasElement): void {
+    const doc = targetCanvas?.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    if (doc && typeof doc.removeEventListener === 'function') {
+      if (this.canvasPointerMoveListener) {
+        doc.removeEventListener('pointermove', this.canvasPointerMoveListener);
+        doc.removeEventListener('mousemove', this.canvasPointerMoveListener);
+      }
+      if (this.canvasPointerUpListener) {
+        doc.removeEventListener('pointerup', this.canvasPointerUpListener);
+        doc.removeEventListener('mouseup', this.canvasPointerUpListener);
+      }
+    }
+    if (targetCanvas && typeof targetCanvas.removeEventListener === 'function') {
+      if (this.canvasClickListener) {
+        targetCanvas.removeEventListener('click', this.canvasClickListener);
+      }
+      if (this.canvasPointerDownListener) {
+        targetCanvas.removeEventListener('pointerdown', this.canvasPointerDownListener);
+        targetCanvas.removeEventListener('mousedown', this.canvasPointerDownListener);
+      }
+      if (this.canvasPointerMoveListener) {
+        targetCanvas.removeEventListener('pointermove', this.canvasPointerMoveListener);
+        targetCanvas.removeEventListener('mousemove', this.canvasPointerMoveListener);
+      }
+      if (this.canvasPointerUpListener) {
+        targetCanvas.removeEventListener('pointerup', this.canvasPointerUpListener);
+        targetCanvas.removeEventListener('mouseup', this.canvasPointerUpListener);
+      }
+      if (this.canvasWheelListener) {
+        targetCanvas.removeEventListener('wheel', this.canvasWheelListener);
+      }
+    }
+  }
+
+  private setupPointerListeners(targetCanvas: HTMLCanvasElement = this.activeCanvas): void {
+    if (targetCanvas && typeof targetCanvas.addEventListener === 'function') {
       this.canvasPointerDownListener = (e: MouseEvent | PointerEvent) => {
         this.pointerDownPos = { x: e.clientX, y: e.clientY };
         this.isPointerDragging = false;
@@ -350,14 +486,20 @@ export class ThreeSceneManager {
           if (Math.hypot(dx, dy) >= ThreeSceneManager.DRAG_THRESHOLD_PX) {
             this.isPointerDragging = true;
             this.renderer.setPixelRatio(1.0);
+            if (this.webgpuRenderer) {
+              this.webgpuRenderer.setPixelRatio(1.0);
+            }
           }
         }
       };
 
       this.canvasPointerUpListener = (_e: MouseEvent | PointerEvent) => {
         if (this.isPointerDragging) {
-          const pr = Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, 1.25);
+          const pr = Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, this.maxPixelRatioCap);
           this.renderer.setPixelRatio(pr);
+          if (this.webgpuRenderer) {
+            this.webgpuRenderer.setPixelRatio(pr);
+          }
         }
         this.pointerDownPos = null;
       };
@@ -373,23 +515,23 @@ export class ThreeSceneManager {
           this.isPointerDragging = false;
           return;
         }
-        const rect = this.canvas.getBoundingClientRect();
+        const rect = this.activeCanvas.getBoundingClientRect();
         if (rect.width <= 0 || rect.height <= 0) return;
         const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
         const ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
         this.handlePointerClick(ndcX, ndcY);
       };
 
-      this.canvas.addEventListener('pointerdown', this.canvasPointerDownListener);
-      this.canvas.addEventListener('pointermove', this.canvasPointerMoveListener);
-      this.canvas.addEventListener('pointerup', this.canvasPointerUpListener);
-      this.canvas.addEventListener('mousedown', this.canvasPointerDownListener);
-      this.canvas.addEventListener('mousemove', this.canvasPointerMoveListener);
-      this.canvas.addEventListener('mouseup', this.canvasPointerUpListener);
-      this.canvas.addEventListener('wheel', this.canvasWheelListener, { passive: true });
-      this.canvas.addEventListener('click', this.canvasClickListener);
+      targetCanvas.addEventListener('pointerdown', this.canvasPointerDownListener);
+      targetCanvas.addEventListener('pointermove', this.canvasPointerMoveListener);
+      targetCanvas.addEventListener('pointerup', this.canvasPointerUpListener);
+      targetCanvas.addEventListener('mousedown', this.canvasPointerDownListener);
+      targetCanvas.addEventListener('mousemove', this.canvasPointerMoveListener);
+      targetCanvas.addEventListener('mouseup', this.canvasPointerUpListener);
+      targetCanvas.addEventListener('wheel', this.canvasWheelListener, { passive: true });
+      targetCanvas.addEventListener('click', this.canvasClickListener);
 
-      const doc = this.canvas.ownerDocument || (typeof document !== 'undefined' ? document : null);
+      const doc = targetCanvas.ownerDocument || (typeof document !== 'undefined' ? document : null);
       if (doc && typeof doc.addEventListener === 'function') {
         doc.addEventListener('pointermove', this.canvasPointerMoveListener);
         doc.addEventListener('pointerup', this.canvasPointerUpListener);
@@ -471,6 +613,11 @@ export class ThreeSceneManager {
     this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
     const targets = this.tacticalEntityManager.getSelectableObjects();
     const candidateObjects: THREE.Object3D[] = targets.filter(isObjectVisibleInHierarchy);
+    for (let i = 0; i < candidateObjects.length; i++) {
+      if ((candidateObjects[i] as THREE.InstancedMesh).isInstancedMesh) {
+        candidateObjects[i].updateWorldMatrix(true, false);
+      }
+    }
     if (this.terrainMesh && this.terrainMesh.visible && isObjectVisibleInHierarchy(this.terrainMesh)) {
       candidateObjects.push(this.terrainMesh);
     }
@@ -478,11 +625,11 @@ export class ThreeSceneManager {
     const hits = this.raycaster.intersectObjects(candidateObjects, false);
     if (hits.length === 0) return null;
 
-    // Find nearest target hit that is visible in hierarchy and represents ACN or terminal
+    // Find nearest target hit that is visible in hierarchy and represents ACN or terminal (including InstancedMesh)
     const nearestTargetHit = hits.find(
       (h) =>
         isObjectVisibleInHierarchy(h.object) &&
-        (typeof h.object.userData?.nodeId === 'number' || h.object.userData?.isAcn === true)
+        this.tacticalEntityManager.resolveNodeIdFromHit(h) !== null
     );
     if (!nearestTargetHit) {
       // Ray intersected terrain or non-terminal objects; never select terrain
@@ -495,22 +642,18 @@ export class ThreeSceneManager {
       return null;
     }
 
-    // ACN selection
-    if (
-      nearestTargetHit.object.userData?.isAcn === true ||
-      nearestTargetHit.object.userData?.nodeId === -1
-    ) {
+    const resolvedId = this.tacticalEntityManager.resolveNodeIdFromHit(nearestTargetHit);
+    if (resolvedId === -1) {
       this.tacticalEntityManager.triggerNodeSelected(-1);
       return -1;
     }
 
-    const nodeId = nearestTargetHit.object.userData?.nodeId;
-    if (typeof nodeId === 'number' && nodeId >= 0 && nodeId < MAX_ACTIVE_GROUND_NODES) {
-      if (this.tacticalEntityManager.isNodeContactOccluded(nodeId)) {
+    if (typeof resolvedId === 'number' && resolvedId >= 0 && resolvedId < MAX_ACTIVE_GROUND_NODES) {
+      if (this.tacticalEntityManager.isNodeContactOccluded(resolvedId)) {
         return null;
       }
-      this.tacticalEntityManager.triggerNodeSelected(nodeId);
-      return nodeId;
+      this.tacticalEntityManager.triggerNodeSelected(resolvedId);
+      return resolvedId;
     }
     return null;
   }
@@ -608,7 +751,11 @@ export class ThreeSceneManager {
 
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.renderer.setSize(w, h, false);
+    if (this.webgpuRenderer) {
+      this.webgpuRenderer.setSize(w, h, false);
+    } else {
+      this.renderer.setSize(w, h, false);
+    }
     this.isSceneDirty = true;
 
     // If active in 3D, trigger a render frame immediately
@@ -725,7 +872,11 @@ export class ThreeSceneManager {
     if (this.tacticalEntityManager) {
       this.tacticalEntityManager.updateLOD(this.camera, w, h, this.terrainMesh ?? undefined);
     }
-    this.renderer.render(this.scene, this.camera);
+    if (this.webgpuRenderer) {
+      this.webgpuRenderer.render(this.scene, this.camera);
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
     this.totalRenderCount++;
   }
 
@@ -743,6 +894,10 @@ export class ThreeSceneManager {
       entityCount = activeGroundCount + 1;
     }
 
+    const activeDrawCalls = this.webgpuRenderer
+      ? (this.webgpuRenderer.info?.render?.calls ?? 0)
+      : (this.renderer?.info?.render?.calls ?? 0);
+
     return {
       fps: this.currentFps,
       frameTimeMs: this.currentFrameTimeMs,
@@ -750,12 +905,13 @@ export class ThreeSceneManager {
       isRunning: this.isRunning,
       isContextLost: this.isContextLost,
       viewMode: this.viewMode,
+      gpuBackend: this.activeGpuBackend,
       terrainResolution: this.terrainResolution,
       terrainVertexCount: this.terrainMesh?.geometry.getAttribute('position')?.count ?? 0,
       terrainTriangleCount: this.terrainMesh?.geometry.getIndex()
         ? this.terrainMesh.geometry.getIndex()!.count / 3
         : 0,
-      drawCalls: this.renderer?.info?.render?.calls ?? 0,
+      drawCalls: activeDrawCalls,
       entityCount,
     };
   }
@@ -822,41 +978,129 @@ export class ThreeSceneManager {
   }
 
   /**
-   * Probes for WebGPU hardware adapter availability asynchronously and updates the HUD status badge.
+   * Probes for WebGPU hardware adapter availability asynchronously and upgrades
+   * from WebGL2 to WebGPURenderer when supported and scene materials are compatible.
+   * Transparently retains WebGL2 fallback on SwiftShader, WebKitGTK, or headless runtimes.
    */
   private checkWebGpuSupport(): void {
-    if (typeof navigator !== 'undefined' && 'gpu' in navigator && (navigator as any).gpu) {
-      try {
-        (navigator as any).gpu.requestAdapter({ powerPreference: 'high-performance' })
-          .then((adapter: any) => {
-            this.isWebGpuAvailable = Boolean(adapter);
-            this.updateEngineHudBadge();
-          })
-          .catch(() => {
-            this.isWebGpuAvailable = false;
-            this.updateEngineHudBadge();
-          });
-      } catch {
+    const nav = typeof navigator !== 'undefined' ? (navigator as unknown as NavigatorWithGpu) : null;
+    if (
+      !nav ||
+      !('gpu' in nav) ||
+      !nav.gpu ||
+      typeof window === 'undefined' ||
+      typeof document === 'undefined' ||
+      this.activeGpuBackend === 'headless'
+    ) {
+      this.isWebGpuAvailable = false;
+      this.updateEngineHudBadge();
+      return;
+    }
+
+    void this.tryUpgradeToWebGpu(nav);
+  }
+
+  private async tryUpgradeToWebGpu(nav: NavigatorWithGpu): Promise<void> {
+    let candidateRenderer: WebGpuRendererLike | null = null;
+    try {
+      const adapter = await nav.gpu?.requestAdapter({ powerPreference: 'high-performance' });
+      if (!adapter || this.isDisposed || this.hasIncompatibleCustomGlslShaders()) {
         this.isWebGpuAvailable = false;
         this.updateEngineHudBadge();
+        return;
       }
-    } else {
+
+      const webgpuMod = await import('three/webgpu');
+      if (this.isDisposed || !webgpuMod?.WebGPURenderer) {
+        return;
+      }
+
+      const gpuRenderer = new webgpuMod.WebGPURenderer({
+        antialias: this.antialiasEnabled,
+        powerPreference: 'high-performance',
+      }) as unknown as WebGpuRendererLike;
+      candidateRenderer = gpuRenderer;
+
+      const pixelRatio = Math.min(window.devicePixelRatio || 1, this.maxPixelRatioCap);
+      const w = Math.max(10, this.container.clientWidth || 800);
+      const h = Math.max(10, this.container.clientHeight || 600);
+      gpuRenderer.setPixelRatio(pixelRatio);
+      gpuRenderer.setSize(w, h, false);
+      gpuRenderer.setClearColor?.(this.clearColorHex, this.clearAlphaVal);
+      if ('outputColorSpace' in gpuRenderer) {
+        gpuRenderer.outputColorSpace = THREE.SRGBColorSpace;
+      }
+
+      await gpuRenderer.init();
+
+      if (this.isDisposed || this.hasIncompatibleCustomGlslShaders()) {
+        gpuRenderer.dispose();
+        return;
+      }
+
+      const gpuCanvas = gpuRenderer.domElement;
+      if (!gpuCanvas || !this.container) {
+        gpuRenderer.dispose();
+        return;
+      }
+
+      // Preserve canvas styling and DOM placement while keeping original canvas restorable on dispose
+      gpuCanvas.className = this.canvas.className || 'three-viewport-canvas';
+      gpuCanvas.style.position = 'absolute';
+      gpuCanvas.style.inset = '0';
+      gpuCanvas.style.width = '100%';
+      gpuCanvas.style.height = '100%';
+      gpuCanvas.style.display = 'block';
+
+      const prevTarget = this.controls ? this.controls.target.clone() : CAMERA_PRESETS.TACTICAL.target.clone();
+      this.detachPointerListenersFrom(this.activeCanvas);
+      if (this.controls) {
+        this.controls.dispose();
+        this.controls = null;
+      }
+
+      this.canvas.style.display = 'none';
+      this.container.appendChild(gpuCanvas);
+      this.activeCanvas = gpuCanvas;
+      this.webgpuRenderer = gpuRenderer;
+      this.activeGpuBackend = 'webgpu';
+      this.isWebGpuAvailable = true;
+
+      this.controls = this.createOrbitControls(this.activeCanvas, prevTarget);
+      this.setupPointerListeners(this.activeCanvas);
+      this.isSceneDirty = true;
+      this.updateEngineHudBadge();
+      this.onGpuBackendChange?.('webgpu');
+
+      if (this.viewMode === '3d' && !this.isContextLost) {
+        this.render();
+      }
+    } catch {
+      if (candidateRenderer && candidateRenderer !== this.webgpuRenderer) {
+        try {
+          candidateRenderer.dispose();
+        } catch {
+          // Ignore teardown error from failed WebGPU init
+        }
+      }
       this.isWebGpuAvailable = false;
       this.updateEngineHudBadge();
     }
   }
 
   /**
-   * Updates HUD status badge with WebGPU accelerator status and zero-overdraw indicator.
+   * Updates HUD status badge with active GPU backend and zero-overdraw indicator.
    */
   public updateEngineHudBadge(): void {
     if (typeof document === 'undefined') return;
     const statusText = document.getElementById('three-terrain-status-text');
     if (statusText) {
       const modeText = this.cachedTerrainData?.terrainMode === 'real' ? 'REAL DEM' : 'SYNTHETIC';
-      const accel = this.isWebGpuAvailable
-        ? 'WebGPU-Accelerated / Zero-Overdraw (60 FPS)'
-        : 'Zero-Overdraw Fast (60 FPS)';
+      const accel = this.activeGpuBackend === 'webgpu'
+        ? 'WebGPU Renderer / InstancedMesh (60 FPS)'
+        : this.activeGpuBackend === 'headless'
+          ? 'Headless / Zero-Overdraw'
+          : 'WebGL2 Fallback / InstancedMesh (60 FPS)';
       statusText.textContent = `3D ENGINE: ${accel} · ${modeText}`;
     }
   }
@@ -961,50 +1205,26 @@ export class ThreeSceneManager {
    * Disposes all Three.js GPU resources, event listeners, and observers cleanly.
    */
   public dispose(): void {
+    this.isDisposed = true;
     this.stopAnimationLoop();
     this.disposeTerrain();
 
     if (this.controls) {
       this.controls.dispose();
-      (this.controls as any) = null;
+      this.controls = null;
     }
 
-    const doc = this.canvas?.ownerDocument || (typeof document !== 'undefined' ? document : null);
-    if (doc && typeof doc.removeEventListener === 'function') {
-      if (this.canvasPointerMoveListener) {
-        doc.removeEventListener('pointermove', this.canvasPointerMoveListener);
-        doc.removeEventListener('mousemove', this.canvasPointerMoveListener);
-      }
-      if (this.canvasPointerUpListener) {
-        doc.removeEventListener('pointerup', this.canvasPointerUpListener);
-        doc.removeEventListener('mouseup', this.canvasPointerUpListener);
-      }
+    this.detachPointerListenersFrom(this.activeCanvas);
+    if (this.activeCanvas !== this.canvas) {
+      this.detachPointerListenersFrom(this.canvas);
     }
+    this.canvasClickListener = null;
+    this.canvasPointerDownListener = null;
+    this.canvasPointerMoveListener = null;
+    this.canvasPointerUpListener = null;
+    this.canvasWheelListener = null;
 
     if (this.canvas && typeof this.canvas.removeEventListener === 'function') {
-      if (this.canvasClickListener) {
-        this.canvas.removeEventListener('click', this.canvasClickListener);
-        this.canvasClickListener = null;
-      }
-      if (this.canvasPointerDownListener) {
-        this.canvas.removeEventListener('pointerdown', this.canvasPointerDownListener);
-        this.canvas.removeEventListener('mousedown', this.canvasPointerDownListener);
-        this.canvasPointerDownListener = null;
-      }
-      if (this.canvasPointerMoveListener) {
-        this.canvas.removeEventListener('pointermove', this.canvasPointerMoveListener);
-        this.canvas.removeEventListener('mousemove', this.canvasPointerMoveListener);
-        this.canvasPointerMoveListener = null;
-      }
-      if (this.canvasPointerUpListener) {
-        this.canvas.removeEventListener('pointerup', this.canvasPointerUpListener);
-        this.canvas.removeEventListener('mouseup', this.canvasPointerUpListener);
-        this.canvasPointerUpListener = null;
-      }
-      if (this.canvasWheelListener) {
-        this.canvas.removeEventListener('wheel', this.canvasWheelListener);
-        this.canvasWheelListener = null;
-      }
       if (this.webglContextLostListener) {
         this.canvas.removeEventListener('webglcontextlost', this.webglContextLostListener, false);
         this.webglContextLostListener = null;
@@ -1066,6 +1286,20 @@ export class ThreeSceneManager {
         }
       }
     });
+
+    if (this.webgpuRenderer) {
+      const gpuDom = this.webgpuRenderer.domElement;
+      try {
+        this.webgpuRenderer.dispose();
+      } catch {
+        // Ignore disposal error
+      }
+      if (gpuDom && gpuDom !== this.canvas && gpuDom.parentElement) {
+        gpuDom.remove();
+      }
+      this.webgpuRenderer = null;
+      this.canvas.style.display = 'block';
+    }
 
     this.renderer.dispose();
     if (this.canvas.parentElement && !this.container.contains(this.canvas)) {

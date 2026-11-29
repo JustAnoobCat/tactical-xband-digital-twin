@@ -1,4 +1,4 @@
-# Tactical X-Band Air-to-Ground Network Digital Twin (`v5.3.0`)
+# Tactical X-Band Air-to-Ground Network Digital Twin (`v5.5.0`)
 
 [![CI Quality Gate](https://github.com/JustAnoobCat/tactical-xband-digital-twin/actions/workflows/ci.yml/badge.svg)](https://github.com/JustAnoobCat/tactical-xband-digital-twin/actions/workflows/ci.yml)
 [![Live Interactive Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-blue?logo=github)](https://justanoobcat.github.io/tactical-xband-digital-twin/)
@@ -29,7 +29,8 @@ This Digital Twin provides a real-time, browser-hosted laboratory to evaluate:
 ### 2.1 Authoritative 50 Hz Web Worker Discrete-Event Engine
 - **Strict Worker State Authority:** All mutable live simulation state (kinematics, propagation matrices, packet queues, TDMA slots) lives exclusively inside a background Web Worker (`src/worker/simWorker.ts`).
 - **50 Hz Discrete-Event Loop ($\Delta t = 20\text{ ms}$):** The worker advances on a strict 20 ms cadence, computing the complete 16-node RF state, multi-channel TDMA schedule, and queue updates within an average step time of $\sim 2.32\text{ ms}$ ($p95 < 8.0\text{ ms} \ll 20.0\text{ ms}$).
-- **Zero-Allocation Hot Loops:** Terrain ray-marching, geodetic transformations, and metric calculations utilize scalar iterations and coordinate caches with zero GC heap thrashing.
+- **Zero-Allocation Hot Loops & O(1) Ring Queues (`v5.5.0`):** Terrain ray-marching, geodetic transformations, and metric calculations utilize scalar iterations and pinned Rust/WASM DEM linear memory (`wasm_pin_dem`, eliminating redundant 1 MB per-call DEM copies), while `StrictPriority5qiQueue` uses a power-of-2 circular `PacketRingQueue` with O(1) dequeue/requeue and zero `Array.shift()` allocations.
+- **True 8-Connected Tobler A\* Walkable Terrain Pathfinder (`v5.5.0`):** NLOS recovery routes navigate U-shaped cliffs, CAD obstacles, slope limits ($30^\circ$ dismounted / $18^\circ$ vehicle), and `NaN` voids using Tobler's 1993 hiking function in both Rust/WASM and TypeScript.
 
 ### 2.2 Multi-Theater Biomes & Adaptive EM Physics (`V3-01`)
 - **6 Regional Theaters:** Ladakh Alpine Mountain, Kargil Valley Corridor, Thar Arid Desert, Indo-Gangetic Open Plains, Northeast Tropical Jungle, and Arabian Sea Maritime Littoral.
@@ -74,9 +75,10 @@ The digital twin supports two explicit desktop/browser network profiles — **`P
 - **Empirical Trace Replay:** Ingests flight-test telemetry time-series traces (CSV / JSON) and evaluates real-time prediction residuals (RMSE, MAE, Mean Bias, Pearson $r$).
 - **Multi-Scale Coordinate Descent:** Closed-loop parameter auto-tuning adjusts RF trim offsets, atmospheric scaling, and diffraction exponents to certify digital-twin fidelity (`CERTIFIED_TWIN` grade: $\text{RMSE} < 1.5\text{ dB}$).
 
-### 2.9 3D Volumetric RF Visualization & Raycast Picking (`V3-07`)
-- **WebGL/Three.js 3D Volumetric Overlays:** Interactive rendering of 3D Fresnel ellipsoids, quadrant antenna beam lobes, and electronic warfare threat volumes.
-- **Interactive Raycasting:** Click-to-inspect tactical nodes and links in 3D alpine terrain space with real-time HUD synchronization.
+### 2.9 3D Volumetric RF Visualization, WebGPU & InstancedMesh (`V3-07` / `v5.5.0`)
+- **WebGPU-First Three.js Renderer with Automatic WebGL2 Fallback:** Dynamically initializes `WebGPURenderer` when `navigator.gpu` and compatible materials are available, falling back transparently to `WebGLRenderer` (WebGL2) on SwiftShader/WebKitGTK/headless environments while reporting the active backend in the System Health HUD.
+- **Single-Draw-Call Ground Node Batching:** Up to 128 active tactical ground nodes are batched into a single `THREE.InstancedMesh` draw call with zero per-frame allocations and exact `instanceId` raycast picking.
+- **3D Volumetric Overlays & Raycasting:** Interactive rendering of 3D Fresnel ellipsoids, quadrant antenna beam lobes, and electronic warfare threat volumes with click-to-inspect HUD synchronization.
 
 ### 2.10 Military Tactical GIS & Mission Persistence (`V3-06`)
 - **NATO MGRS / UTM Cartographic Grid:** Real-time 1 km and 100 m grid lines with military coordinate projection.
@@ -316,7 +318,7 @@ If you utilize this Digital Twin platform, its mathematical formulations, or its
 @software{tactical_xband_digital_twin_2026,
   title = {Tactical X-Band Air-to-Ground Network Digital Twin},
   year = {2026},
-  version = {5.3.0},
+  version = {5.5.0},
   url = {https://github.com/JustAnoobCat/tactical-xband-digital-twin}
 }
 ```

@@ -16,13 +16,27 @@ import { snapBarrierAngle } from '../core/cadObstacleSlicerEngine.ts';
 import { OBSTACLE_PRESETS } from '../ui/terrainAnalysisController.ts';
 import { drawAircraftChevron } from '../ui/pathProfileTopView.ts';
 import { processHillshadeImageData } from '../ui/terrainMapRenderer.ts';
-import { computeRadarCursorReadout, renderCursorHudHtml } from '../ui/radarCursorReadout.ts';
+import { computeRadarCursorReadout, type RadarCursorReadoutResult } from '../ui/radarCursorReadout.ts';
 import { HIGHLAND_THEME } from '../ui/workbench/chartTheme.ts';
 import { sampleDemSafe } from '../ui/terrainToolboxAnalysis.ts';
 import { geodeticToMgrs } from '../core/militaryGisEngine.ts';
 import { createLabelPlacer } from '../ui/canvasLabelPlacer.ts';
+import { normalizeHeadingDeg, resolveAcnHeadingDeg } from '../ui/tacticalCompassWidget.ts';
+import { extractScheduledLinkPackets, renderScheduledPackets2d } from '../ui/schedulerPacketAnimator.ts';
+import {
+  applyRegionHandleDrag,
+  computeRegionBounds,
+  createAoRegionFromAnchor,
+  createDefaultAoRegionAt,
+  getRegionResizeHandles,
+  pointInPolygon,
+  translateAoRegion,
+  type RegionResizeHandle,
+} from '../core/aoShapeGeometry.ts';
 import {
   createRadar2dRenderer,
+  worldEnuToRadarCanvas,
+  radarCanvasToWorldEnu,
   renderPrecisionCadObstacleOverlay as renderCadObstacleOverlay,
   renderGeodeticRulerOverlay as renderRulerOverlay,
   renderPrecisionCursorProbeOverlay as renderProbeOverlay,
@@ -101,6 +115,12 @@ export function initRadar2dAndInteractionController(ctx: AppContext) {
         ctx: radarCtx,
         getRangeM: () => state.currentRadarRangeM,
         getPanOffset: () => ({ xM: state.panOffsetX_m, yM: state.panOffsetY_m }),
+        getBearingDeg: () => state.radarBearingDeg,
+        getMapBearingDeg: () => {
+          const b = state.mapLibreInstance?.getBearing?.();
+          return typeof b === 'number' && Number.isFinite(b) ? b : state.radarBearingDeg;
+        },
+        getViewshedHeatmapEnabled: () => Boolean(state.viewshedHeatmapEnabled),
         getStageViewMode: () => state.stageViewMode,
         getTerrainMapMode: () => state.terrainMapMode,
         getTerrainMode: () => state.activeTerrainMode,
@@ -142,6 +162,7 @@ export function initRadar2dAndInteractionController(ctx: AppContext) {
           probeHeatmapConfig: state.tbProbeHeatmapConfig,
           cursorWorldPos: state.isMouseInsideRadar ? { xM: state.mouseWorldX, yM: state.mouseWorldY } : null,
           aoSwathBox: state.tbAoSwathBox,
+          activeRegionShape: state.tbActiveRegionShape,
           aoSwathReport: state.tbAoSwathReport,
           bridgeResult: state.tbBridgeResult,
           terrainRegions: state.terrainRegions,
@@ -207,6 +228,19 @@ export function initRadar2dAndInteractionController(ctx: AppContext) {
     invalidateToolboxCache();
   }
 
+  function formatCompactCursorReadoutText(readout: RadarCursorReadoutResult): string {
+    if (!readout.isInsideRadar) {
+      return 'Outside map';
+    }
+    const latStr = `${Math.abs(readout.latDeg).toFixed(4)}°${readout.latDeg >= 0 ? 'N' : 'S'}`;
+    const lonStr = `${Math.abs(readout.lonDeg).toFixed(4)}°${readout.lonDeg >= 0 ? 'E' : 'W'}`;
+    const isOutOfCoverage = readout.terrainElevationFormatted === 'N/A' || !readout.isWithinCoverage;
+    const elevText = isOutOfCoverage
+      ? 'Out of DEM'
+      : `${Math.round(readout.terrainElevationMslM ?? 0).toLocaleString('en-US')} m MSL`;
+    return `${latStr}, ${lonStr} · ${elevText}`;
+  }
+
   let lastReadoutX = Number.NaN;
   let lastReadoutY = Number.NaN;
   let lastInsideRadar = false;
@@ -218,8 +252,8 @@ export function initRadar2dAndInteractionController(ctx: AppContext) {
       hudEl.classList.add('is-idle');
       if (!lastInsideRadar) return;
       lastInsideRadar = false;
-      hudEl.innerHTML = renderCursorHudHtml(computeRadarCursorReadout({ xM: 0, yM: 0, isInsideRadar: false }));
-      hudEl.title = 'Move pointer over radar map to inspect coordinates';
+      hudEl.textContent = formatCompactCursorReadoutText(computeRadarCursorReadout({ xM: 0, yM: 0, isInsideRadar: false }));
+      hudEl.title = 'Move pointer over map to inspect coordinates';
       return;
     }
 
@@ -247,16 +281,13 @@ export function initRadar2dAndInteractionController(ctx: AppContext) {
       isWithinCoverage: (x, y) => mainTerrainEngine.isWithinDemCoverage(x, y),
     });
 
-    const baseHtml = renderCursorHudHtml(readout);
-    let mgrsHtml = '';
     let mgrsTooltip = '';
     try {
       const mgrs = geodeticToMgrs(readout.latDeg, readout.lonDeg, 5);
-      mgrsHtml = ` <span style="color:var(--hi-line-strong, #2e3440);user-select:none;">|</span> <span style="display:inline-flex;align-items:center;gap:4px;"><span style="color:${HIGHLAND_THEME.text.muted};font-size:10px;">MGRS:</span><strong style="color:#38bdf8;font-size:10px;font-family:ui-monospace, monospace;">${mgrs}</strong></span>`;
       mgrsTooltip = `\nMGRS: ${mgrs}`;
     } catch (_) {}
 
-    hudEl.innerHTML = baseHtml + mgrsHtml;
+    hudEl.textContent = formatCompactCursorReadoutText(readout);
     hudEl.title = readout.tooltipText + mgrsTooltip;
   }
 
@@ -373,18 +404,26 @@ export function initRadar2dAndInteractionController(ctx: AppContext) {
     return { centerX, centerY, scale };
   }
   function worldToScreen(x: number, y: number, w: number, h: number): { x: number; y: number } {
-    const g = getRadarGeometry(w, h);
-    return {
-      x: g.centerX + (x - state.panOffsetX_m) * g.scale,
-      y: g.centerY - (y - state.panOffsetY_m) * g.scale,
-    };
+    const pt = worldEnuToRadarCanvas(x, y, {
+      width: w,
+      height: h,
+      rangeM: state.currentRadarRangeM,
+      panOffsetX_m: state.panOffsetX_m,
+      panOffsetY_m: state.panOffsetY_m,
+      bearingDeg: state.radarBearingDeg,
+    });
+    return { x: pt.x, y: pt.y };
   }
   function screenToWorld(px: number, py: number, w: number, h: number): { x: number; y: number } {
-    const g = getRadarGeometry(w, h);
-    return {
-      x: (px - g.centerX) / g.scale + state.panOffsetX_m,
-      y: (g.centerY - py) / g.scale + state.panOffsetY_m,
-    };
+    const world = radarCanvasToWorldEnu(px, py, {
+      width: w,
+      height: h,
+      rangeM: state.currentRadarRangeM,
+      panOffsetX_m: state.panOffsetX_m,
+      panOffsetY_m: state.panOffsetY_m,
+      bearingDeg: state.radarBearingDeg,
+    });
+    return { x: world.xM, y: world.yM };
   }
 
   function renderMapLibreKineticOverlay(ctx2d: CanvasRenderingContext2D, w: number, h: number, frame: TelemetryFrame): void {
@@ -403,12 +442,20 @@ export function initRadar2dAndInteractionController(ctx: AppContext) {
     if (!acnPt) return;
 
     const now = performance.now();
+    const acnVelX = Number(
+      (acn as { velocity?: readonly number[]; vel_x?: number } | undefined)?.velocity?.[0] ?? acn?.vel_x ?? 0
+    );
+    const acnVelY = Number(
+      (acn as { velocity?: readonly number[]; vel_y?: number } | undefined)?.velocity?.[1] ?? acn?.vel_y ?? 0
+    );
+    const mapBearingDeg = state.mapLibreInstance ? state.mapLibreInstance.getBearing() || 0 : 0;
     const headingDeg: number =
-      typeof frame.acn_heading_deg === 'number' && Number.isFinite(frame.acn_heading_deg)
-        ? frame.acn_heading_deg
-        : acn && typeof acn.heading_rad === 'number' && Number.isFinite(acn.heading_rad)
-          ? (acn.heading_rad * 180.0) / Math.PI
-          : 0;
+      resolveAcnHeadingDeg({
+        velX: acnVelX,
+        velY: acnVelY,
+        acnHeadingDeg: frame.acn_heading_deg,
+        headingRad: acn?.heading_rad,
+      }) - mapBearingDeg;
 
     const advisor = frame.relay_advisor;
     const isRelayActive = Boolean(frame.active_relay_enabled);
@@ -490,7 +537,7 @@ export function initRadar2dAndInteractionController(ctx: AppContext) {
 
     drawAircraftChevron(ctx2d, acnPt.x, acnPt.y, headingDeg);
 
-    // 3. Project Nodes & Draw Scheduler-Synchronized Animated Packet Flow Pulses
+    // 3. Project Nodes & Draw Bidirectional Scheduler-Synchronized Animated Packet Flow Pulses
     const nodes = frame.nodes_telemetry || [];
     const schedMode = frame.scheduler_mode || 'tac_tad';
     const isStaticSched = schedMode === 'static';
@@ -517,6 +564,32 @@ export function initRadar2dAndInteractionController(ctx: AppContext) {
       }
     }
 
+    const showTransmissions = mapLayerRegistry.getEffectiveVisibility(
+      'comm.transmissions',
+      actions.getContextualMapContext()
+    );
+    if (showTransmissions && state.mapController) {
+      const mapCtrl = state.mapController;
+      const animPackets = extractScheduledLinkPackets(frame, {
+        animationTimeS: state.isPaused ? frame.sim_time_s ?? 0 : now * 0.001,
+        selectedNodeId: state.selectedNodeId,
+      });
+      if (animPackets.length > 0) {
+        renderScheduledPackets2d(
+          ctx2d,
+          animPackets,
+          (xM: number, yM: number) => {
+            const pt = mapCtrl.projectEnuToContainerPoint(xM, yM);
+            return pt ?? { x: -9999, y: -9999 };
+          },
+          {
+            alpha: Math.max(0.2, mapLayerRegistry.getLayerOpacity('comm.transmissions')),
+            monoFont: MONO,
+          }
+        );
+      }
+    }
+
     ctx2d.save();
     for (let i = 0; i < nodes.length; i++) {
       const node = nodes[i];
@@ -531,63 +604,13 @@ export function initRadar2dAndInteractionController(ctx: AppContext) {
       const isPreOcclusion = Boolean(
         node.state_name === 'PRE_OCCLUSION_FLUSH' || alloc?.is_pre_occlusion_flush
       );
-      const isRelayed = isRelayActive && Boolean(node.is_relayed) && Boolean(relayPt);
 
-      let pulseColor = '#00e5ff'; // Default Cyan (5QI 65)
-      if (isPreOcclusion) {
-        pulseColor = '#b388ff'; // Violet
-      } else if ((alloc && (alloc.c2_bytes ?? alloc.c2Bytes ?? 0) > 0) || (node.c2_bytes ?? node.c2_backlog ?? 0) > 0) {
-        pulseColor = '#ff2a54'; // Crimson 5QI 69
-      } else if (
-        (alloc && (alloc.voice_bytes ?? alloc.voiceBytes ?? 0) > 0) ||
-        (node.voice_bytes ?? node.voice_backlog ?? 0) > 0
-      ) {
-        pulseColor = '#00e5ff'; // Cyan 5QI 65
-      } else if (
-        (alloc && (alloc.video_bytes ?? alloc.videoBytes ?? 0) > 0) ||
-        (node.video_bytes ?? node.video_backlog ?? 0) > 0
-      ) {
-        pulseColor = '#00e676'; // Emerald 5QI 67
-      } else if (
-        (alloc && (alloc.photo_bytes ?? alloc.photoBytes ?? 0) > 0) ||
-        (node.photo_bytes ?? node.photo_backlog ?? 0) > 0
-      ) {
-        pulseColor = '#ffab00'; // Amber 5QI 70
-      } else if (isRelayed) {
-        pulseColor = '#00e676';
-      }
-
-      // Only animate uplink packet pulse trains on links where isScheduled && !isOutage
-      if (isScheduled && !isOutage) {
-        const t = (now * 0.0016 + i * 0.17) % 1.0;
-        let px, py;
-        if (isRelayed && relayPt) {
-          if (t < 0.5) {
-            const segT = t * 2.0;
-            px = nPt.x + (relayPt.x - nPt.x) * segT;
-            py = nPt.y + (relayPt.y - nPt.y) * segT;
-          } else {
-            const segT = (t - 0.5) * 2.0;
-            px = relayPt.x + (acnPt.x - relayPt.x) * segT;
-            py = relayPt.y + (acnPt.y - relayPt.y) * segT;
-          }
-        } else {
-          px = nPt.x + (acnPt.x - nPt.x) * t;
-          py = nPt.y + (acnPt.y - nPt.y) * t;
-        }
-
-        ctx2d.beginPath();
-        ctx2d.arc(px, py, 4.5, 0, Math.PI * 2);
-        ctx2d.fillStyle = pulseColor;
-        ctx2d.shadowColor = pulseColor;
-        ctx2d.shadowBlur = 8;
-        ctx2d.fill();
-
-        ctx2d.beginPath();
-        ctx2d.arc(px, py, 2.0, 0, Math.PI * 2);
-        ctx2d.fillStyle = '#ffffff';
-        ctx2d.fill();
-        ctx2d.shadowBlur = 0;
+      if (showTransmissions && isScheduled && !isOutage) {
+        let badgeColor = '#00e5ff';
+        if (isPreOcclusion) badgeColor = '#b388ff';
+        else if ((alloc && (alloc.c2_bytes ?? alloc.c2Bytes ?? 0) > 0) || (node.c2_bytes ?? node.c2_backlog ?? 0) > 0) badgeColor = '#ff2a54';
+        else if ((alloc && (alloc.video_bytes ?? alloc.videoBytes ?? 0) > 0) || (node.video_bytes ?? node.video_backlog ?? 0) > 0) badgeColor = '#00e676';
+        else if ((alloc && (alloc.photo_bytes ?? alloc.photoBytes ?? 0) > 0) || (node.photo_bytes ?? node.photo_backlog ?? 0) > 0) badgeColor = '#ffab00';
 
         const durationMs =
           alloc.duration_ms ?? alloc.durationMs ?? (typeof alloc.duration_s === 'number' ? alloc.duration_s * 1000 : 5);
@@ -603,15 +626,15 @@ export function initRadar2dAndInteractionController(ctx: AppContext) {
         const metrics = ctx2d.measureText(txBadgeText);
         ctx2d.fillStyle = 'rgba(11, 15, 23, 0.85)';
         ctx2d.fillRect(textX - 2, textY - 6, metrics.width + 4, 12);
-        ctx2d.strokeStyle = pulseColor;
+        ctx2d.strokeStyle = badgeColor;
         ctx2d.lineWidth = 1;
         ctx2d.strokeRect(textX - 2, textY - 6, metrics.width + 4, 12);
-        ctx2d.fillStyle = pulseColor;
+        ctx2d.fillStyle = badgeColor;
         ctx2d.fillText(txBadgeText, textX, textY);
         ctx2d.restore();
       }
 
-      if (isStaticSched && isOutage && isScheduled) {
+      if (showTransmissions && isStaticSched && isOutage && isScheduled) {
         const flashPeriod = (now % 600) < 300;
         if (flashPeriod) {
           ctx2d.save();
@@ -811,6 +834,10 @@ export function initRadar2dAndInteractionController(ctx: AppContext) {
     return getRadar2dRenderer().radarLinkHit(px, py, radiusPx);
   }
 
+  radarCanvas.addEventListener('contextmenu', (e: MouseEvent) => {
+    e.preventDefault();
+  });
+
   radarCanvas.addEventListener('mousedown', (e: MouseEvent) => {
     const rect = radarCanvas.getBoundingClientRect();
     const px = e.clientX - rect.left,
@@ -818,6 +845,14 @@ export function initRadar2dAndInteractionController(ctx: AppContext) {
     const w = radarCanvas.parentElement?.clientWidth ?? rect.width,
       h = radarCanvas.parentElement?.clientHeight ?? rect.height;
     const simTimelineController = state.simTimelineController;
+    if (e.button === 2) {
+      e.preventDefault();
+      state.isRotatingRadar = true;
+      state.rotateStartX = e.clientX;
+      state.rotateStartBearingDeg = state.radarBearingDeg;
+      radarCanvas.style.cursor = 'ew-resize';
+      return;
+    }
     if (e.button === 0) {
       const world = screenToWorld(px, py, w, h);
       if (state.terrainToolMode === 'obstacle-place' || state.tbActiveMode === 'obstacle') {
@@ -847,20 +882,59 @@ export function initRadar2dAndInteractionController(ctx: AppContext) {
           return;
         }
       }
+      const findActiveRegionHandleHit = (mx: number, my: number, rw: number, rh: number): RegionResizeHandle | null => {
+        const shape = state.tbActiveRegionShape;
+        if (!shape || shape.points.length < 3) return null;
+        const handles = getRegionResizeHandles(shape);
+        let best: RegionResizeHandle | null = null;
+        let bestDist = 14;
+        for (const h of handles) {
+          const sp = worldToScreen(h.x, h.y, rw, rh);
+          const d = Math.hypot(mx - sp.x, my - sp.y);
+          if (d <= bestDist) {
+            bestDist = d;
+            best = h;
+          }
+        }
+        return best;
+      };
+
+      if (state.terrainToolMode === 'region' || state.tbActiveMode === 'region') {
+        const handleHit = findActiveRegionHandleHit(px, py, w, h);
+        if (handleHit) {
+          state.tbDraggedRegionHandle = handleHit.id;
+          radarCanvas.style.cursor = handleHit.cursor;
+          return;
+        }
+      }
+
       if (state.terrainToolMode !== 'idle') {
         if (state.terrainToolMode === 'region') {
-          const cornerHit = findAoSwathCornerHit(px, py, w, h);
-          if (cornerHit) {
-            state.tbDraggedAoCorner = cornerHit;
-            radarCanvas.style.cursor = cornerHit === 'NW' || cornerHit === 'SE' ? 'nwse-resize' : 'nesw-resize';
+          if (state.tbRegionShape !== 'polygon') {
+            state.tbRegionDrawAnchor = { x: world.x, y: world.y };
+            state.tbRegionDrawMoved = false;
+            state.tbSelectedRegionId = null;
+            radarCanvas.style.cursor = 'crosshair';
             return;
           }
+          const geo = mainTerrainEngine.worldToLatLon(world.x, world.y);
+          actions.handleToolboxMapClick({ x: world.x, y: world.y, lng: geo.lonDeg, lat: geo.latDeg });
+          return;
         }
         const geo = mainTerrainEngine.worldToLatLon(world.x, world.y);
         actions.handleToolboxMapClick({ x: world.x, y: world.y, lng: geo.lonDeg, lat: geo.latDeg });
         return;
       }
       if (state.tbActiveMode === 'region') {
+        if (
+          state.tbActiveRegionShape &&
+          state.tbActiveRegionShape.points.length >= 3 &&
+          pointInPolygon(world.x, world.y, state.tbActiveRegionShape.points)
+        ) {
+          state.tbRegionMoveOrigin = { x: world.x, y: world.y };
+          radarCanvas.style.cursor = 'grabbing';
+          return;
+        }
         const cornerHit = findAoSwathCornerHit(px, py, w, h);
         if (cornerHit) {
           state.tbDraggedAoCorner = cornerHit;
@@ -1179,6 +1253,14 @@ export function initRadar2dAndInteractionController(ctx: AppContext) {
 
   window.addEventListener('mousemove', (e) => {
     state.isShiftKeyDown = Boolean(e.shiftKey);
+    if (state.isRotatingRadar) {
+      const dx = e.clientX - state.rotateStartX;
+      state.radarBearingDeg = normalizeHeadingDeg(state.rotateStartBearingDeg + dx * 0.45);
+      actions.syncCompassWidget?.();
+      actions.markRadarDirty();
+      drawRadar();
+      return;
+    }
     if (
       !state.draggedEntity &&
       !state.draggedToolboxVertex &&
@@ -1209,6 +1291,74 @@ export function initRadar2dAndInteractionController(ctx: AppContext) {
     } else {
       state.isMouseInsideRadar = false;
       updateRadarCursorReadout(0, 0, false);
+    }
+
+    if (state.tbDraggedRegionHandle && insideRadar && state.tbActiveRegionShape) {
+      state.tbActiveRegionShape = applyRegionHandleDrag(
+        state.tbActiveRegionShape,
+        state.tbDraggedRegionHandle,
+        state.mouseWorldX,
+        state.mouseWorldY,
+        state.isShiftKeyDown
+      );
+      const b = computeRegionBounds(state.tbActiveRegionShape.points);
+      state.tbAoSwathBox = { x1: b.minX, y1: b.minY, x2: b.maxX, y2: b.maxY };
+      const existingReg = state.terrainRegions.find(r => r.id === state.tbSelectedRegionId);
+      if (existingReg) {
+        existingReg.points = state.tbActiveRegionShape.points.map(pt => {
+          const geo = mainTerrainEngine.worldToLatLon(pt.x, pt.y);
+          return { x: pt.x, y: pt.y, lng: geo.lonDeg, lat: geo.latDeg };
+        });
+        existingReg.radiusM = state.tbActiveRegionShape.radiusM;
+        existingReg.centerX = state.tbActiveRegionShape.centerX;
+        existingReg.centerY = state.tbActiveRegionShape.centerY;
+        existingReg.rotationDeg = state.tbActiveRegionShape.rotationDeg;
+      }
+      actions.recomputeRegionZonal();
+      drawRadar();
+      return;
+    }
+
+    if (state.tbRegionMoveOrigin && insideRadar && state.tbActiveRegionShape) {
+      const dx = state.mouseWorldX - state.tbRegionMoveOrigin.x;
+      const dy = state.mouseWorldY - state.tbRegionMoveOrigin.y;
+      state.tbActiveRegionShape = translateAoRegion(state.tbActiveRegionShape, dx, dy);
+      state.tbRegionMoveOrigin = { x: state.mouseWorldX, y: state.mouseWorldY };
+      const b = computeRegionBounds(state.tbActiveRegionShape.points);
+      state.tbAoSwathBox = { x1: b.minX, y1: b.minY, x2: b.maxX, y2: b.maxY };
+      const existingReg = state.terrainRegions.find(r => r.id === state.tbSelectedRegionId);
+      if (existingReg) {
+        existingReg.points = state.tbActiveRegionShape.points.map(pt => {
+          const geo = mainTerrainEngine.worldToLatLon(pt.x, pt.y);
+          return { x: pt.x, y: pt.y, lng: geo.lonDeg, lat: geo.latDeg };
+        });
+        existingReg.centerX = state.tbActiveRegionShape.centerX;
+        existingReg.centerY = state.tbActiveRegionShape.centerY;
+      }
+      actions.recomputeRegionZonal();
+      drawRadar();
+      return;
+    }
+
+    if (state.tbRegionDrawAnchor && insideRadar) {
+      const dist = Math.hypot(
+        state.mouseWorldX - state.tbRegionDrawAnchor.x,
+        state.mouseWorldY - state.tbRegionDrawAnchor.y
+      );
+      if (dist > 150) state.tbRegionDrawMoved = true;
+      state.tbActiveRegionShape = createAoRegionFromAnchor(
+        state.tbRegionShape,
+        state.tbRegionDrawAnchor.x,
+        state.tbRegionDrawAnchor.y,
+        state.mouseWorldX,
+        state.mouseWorldY,
+        state.isShiftKeyDown
+      );
+      const b = computeRegionBounds(state.tbActiveRegionShape.points);
+      state.tbAoSwathBox = { x1: b.minX, y1: b.minY, x2: b.maxX, y2: b.maxY };
+      actions.recomputeRegionZonal();
+      drawRadar();
+      return;
     }
 
     if (state.tbDraggedAoCorner && insideRadar && state.tbAoSwathBox) {
@@ -1481,11 +1631,23 @@ export function initRadar2dAndInteractionController(ctx: AppContext) {
       ) {
         drawRadar();
       } else if (state.tbActiveMode === 'region' || state.terrainToolMode === 'region') {
-        const cornerHit = findAoSwathCornerHit(px, py, w, h);
-        if (cornerHit) {
-          radarCanvas.style.cursor = cornerHit === 'NW' || cornerHit === 'SE' ? 'nwse-resize' : 'nesw-resize';
+        const shape = state.tbActiveRegionShape;
+        let shapeHandleHit: RegionResizeHandle | null = null;
+        if (shape && shape.points.length >= 3) {
+          for (const handle of getRegionResizeHandles(shape)) {
+            const sp = worldToScreen(handle.x, handle.y, w, h);
+            if (Math.hypot(px - sp.x, py - sp.y) <= 13) {
+              shapeHandleHit = handle;
+              break;
+            }
+          }
+        }
+        if (shapeHandleHit) {
+          radarCanvas.style.cursor = shapeHandleHit.cursor;
         } else if (state.terrainToolMode === 'region') {
           radarCanvas.style.cursor = 'crosshair';
+        } else if (shape && pointInPolygon(state.mouseWorldX, state.mouseWorldY, shape.points)) {
+          radarCanvas.style.cursor = 'move';
         } else {
           radarCanvas.style.cursor = 'default';
         }
@@ -1651,8 +1813,13 @@ export function initRadar2dAndInteractionController(ctx: AppContext) {
         actions.syncMapNodeDragVisibility?.(true);
       }
       const { scale } = getRadarGeometry(w, h);
-      state.panOffsetX_m -= (e.clientX - state.panStartX) / scale;
-      state.panOffsetY_m += (e.clientY - state.panStartY) / scale;
+      const dRx = -(e.clientX - state.panStartX) / scale;
+      const dRy = (e.clientY - state.panStartY) / scale;
+      const rad = (state.radarBearingDeg * Math.PI) / 180;
+      const cosB = Math.cos(rad);
+      const sinB = Math.sin(rad);
+      state.panOffsetX_m += dRx * cosB + dRy * sinB;
+      state.panOffsetY_m += -dRx * sinB + dRy * cosB;
       state.panStartX = e.clientX;
       state.panStartY = e.clientY;
       actions.markRadarDirty();
@@ -1662,6 +1829,54 @@ export function initRadar2dAndInteractionController(ctx: AppContext) {
   const finishRadarDrag = (e: MouseEvent | PointerEvent): void => {
     const wasPanning = state.isPanning;
     const simTimelineController = state.simTimelineController;
+    if (state.tbDraggedRegionHandle) {
+      state.tbDraggedRegionHandle = null;
+      actions.recomputeRegionZonal();
+      actions.updateMapLibreToolSources();
+      drawRadar();
+    }
+    if (state.tbRegionMoveOrigin) {
+      state.tbRegionMoveOrigin = null;
+      actions.recomputeRegionZonal();
+      actions.updateMapLibreToolSources();
+      drawRadar();
+    }
+    if (state.tbRegionDrawAnchor) {
+      const anchor = state.tbRegionDrawAnchor;
+      const moved = state.tbRegionDrawMoved;
+      state.tbRegionDrawAnchor = null;
+      state.tbRegionDrawMoved = false;
+      if (!moved || !state.tbActiveRegionShape) {
+        state.tbActiveRegionShape = createDefaultAoRegionAt(state.tbRegionShape, anchor.x, anchor.y, 3500);
+      }
+      const b = computeRegionBounds(state.tbActiveRegionShape.points);
+      state.tbAoSwathBox = { x1: b.minX, y1: b.minY, x2: b.maxX, y2: b.maxY };
+      const geoPts = state.tbActiveRegionShape.points.map(pt => {
+        const geo = mainTerrainEngine.worldToLatLon(pt.x, pt.y);
+        return { x: pt.x, y: pt.y, lng: geo.lonDeg, lat: geo.latDeg };
+      });
+      const newReg = {
+        id: state.nextTerrainRegionId++,
+        shape: state.tbActiveRegionShape.shape,
+        centerX: state.tbActiveRegionShape.centerX,
+        centerY: state.tbActiveRegionShape.centerY,
+        radiusM: state.tbActiveRegionShape.radiusM,
+        rotationDeg: state.tbActiveRegionShape.rotationDeg,
+        points: geoPts,
+        color: '#f59e0b',
+        visible: true,
+      };
+      state.terrainRegions.push(newReg);
+      state.tbSelectedRegionId = newReg.id;
+      state.terrainToolMode = 'idle';
+      actions.refreshTerrainToolbox();
+      actions.setTerrainToolStatus(
+        `${state.tbActiveRegionShape.shape.toUpperCase()} area ready. Drag handles to resize or drag inside to move.`
+      );
+      actions.recomputeRegionZonal();
+      actions.updateMapLibreToolSources();
+      drawRadar();
+    }
     if (state.tbDraggedAoCorner) {
       state.tbDraggedAoCorner = null;
       actions.recomputeRegionZonal();
@@ -1671,7 +1886,7 @@ export function initRadar2dAndInteractionController(ctx: AppContext) {
       state.tbAoSwathAnchor = null;
       state.terrainToolMode = 'idle';
       actions.refreshTerrainToolbox();
-      actions.setTerrainToolStatus('AO Swath locked. Drag corner handles to resize, or deploy squad/relay.');
+      actions.setTerrainToolStatus('AO Swath locked. Drag handles to resize, or deploy squad/relay.');
       actions.recomputeRegionZonal();
       drawRadar();
     }
@@ -1764,6 +1979,7 @@ export function initRadar2dAndInteractionController(ctx: AppContext) {
     actions.syncMapNodeDragVisibility?.(false);
     state.draggedEntity = null;
     state.isPanning = false;
+    state.isRotatingRadar = false;
     radarCanvas.style.cursor = 'grab';
     if (
       wasPanning &&

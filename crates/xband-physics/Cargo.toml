@@ -1,8 +1,8 @@
 [package]
 name = "xband-physics"
-version = "5.3.0"
+version = "5.5.0"
 edition = "2021"
-description = "Shared Rust/WASM terrain ray-marching, Bullington/Deygout diffraction, hypsometric hillshade, and polar RF viewshed kernel for Tactical X-Band Digital Twin"
+description = "Shared Rust/WASM terrain ray-marching, pinned DEM linear memory, Bullington/Deygout diffraction, hypsometric hillshade, polar RF viewshed, and 8-connected Tobler A* walkable pathfinder kernel for Tactical X-Band Digital Twin"
 
 [lib]
 name = "xband_physics"

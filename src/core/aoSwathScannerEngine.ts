@@ -32,6 +32,11 @@ import {
   computeBearingDeg,
   computeSlantAndHorizDistance,
 } from './rfPropagationMath';
+import {
+  pointInPolygon,
+  computePolygonAreaKm2 as computeExactPolygonAreaKm2,
+  type RegionPoint2D,
+} from './aoShapeGeometry';
 
 export const DEFAULT_EARTH_RADIUS_M = DEFAULT_TRUE_EARTH_RADIUS_M;
 export {
@@ -165,10 +170,12 @@ export function evaluateAoSwathAnalysis(
   getElevationAt: (x: number, y: number) => number,
   gridResolution: number = 8,
   rfConfig?: RFConfig,
-  envConfig?: EnvironmentConfig
+  envConfig?: EnvironmentConfig,
+  maskPolygon?: ReadonlyArray<RegionPoint2D>
 ): AoSwathAnalysisReport {
   const effRf = rfConfig ?? DEFAULT_AO_RF_CONFIG;
   const effEnv = envConfig ?? DEFAULT_AO_ENV_CONFIG;
+  const activeMask = maskPolygon && maskPolygon.length >= 3 ? maskPolygon : null;
   // 1. Swath Bounding Box & Dimensions
   const minX = Math.min(x1, x2);
   const maxX = Math.max(x1, x2);
@@ -179,7 +186,7 @@ export function evaluateAoSwathAnalysis(
   const spanYM = Math.max(1.0, maxY - minY);
   const widthKm = (maxX - minX) / 1000.0;
   const heightKm = (maxY - minY) / 1000.0;
-  const areaKm2 = widthKm * heightKm;
+  const areaKm2 = activeMask ? computeExactPolygonAreaKm2(activeMask) : widthKm * heightKm;
   const diagonalKm = Math.hypot(widthKm, heightKm);
   const diagonalAzimuthDeg = computeBearingDeg(x2 - x1, y2 - y1);
 
@@ -244,6 +251,10 @@ export function evaluateAoSwathAnalysis(
       const cMinX = minX + c * cellDx;
       const cMaxX = cMinX + cellDx;
       const xc = (cMinX + cMaxX) * 0.5;
+
+      if (activeMask && !pointInPolygon(xc, yc, activeMask)) {
+        continue;
+      }
 
       const rawZc = getElevationAt(xc, yc);
       const zc = Number.isFinite(rawZc) ? rawZc : 0.0;
@@ -381,6 +392,39 @@ export function evaluateAoSwathAnalysis(
     }
   }
 
+  // Fallback if an extremely thin polygon missed every grid cell center: evaluate centroid
+  if (rawCells.length === 0) {
+    const xc = (minX + maxX) * 0.5;
+    const yc = (minY + maxY) * 0.5;
+    const rawZc = getElevationAt(xc, yc);
+    const zc = Number.isFinite(rawZc) ? rawZc : 0.0;
+    const fallbackCell: IntermediateCell = {
+      col: 0,
+      row: 0,
+      xM: xc,
+      yM: yc,
+      zMslM: zc,
+      slopeDeg: 0,
+      isLineOfSight: true,
+      sinrDb: 12.0,
+      diffLossDb: 0,
+      modcodName: 'QPSK 1/2',
+      zoneClass: 'HIGH_RATE_LOS',
+      minX,
+      maxX,
+      minY,
+      maxY,
+    };
+    rawCells.push(fallbackCell);
+    sumElev = zc;
+    sumSinr = 12.0;
+    minSinr = 12.0;
+    maxSinr = 12.0;
+    maxElevSample = fallbackCell;
+    minElevSample = fallbackCell;
+    worstSinrSample = fallbackCell;
+  }
+
   const totalCells = rawCells.length;
   const meanElevM = sumElev / totalCells;
   const meanSlopeDeg = sumSlope / totalCells;
@@ -454,8 +498,23 @@ export function evaluateAoSwathAnalysis(
 
   const reliefM = summitPeak.zMslM - valleyFloor.zMslM;
 
-  // 6. 4-Quadrant Tactical Ground Squad Deployment Coordinates
-  // Well-spaced coordinates across the 4 quadrants: SW, NW, SE, NE
+  // 6. 4-Quadrant Tactical Ground Squad Deployment Coordinates (strictly inside activeMask when present)
+  const resolveSquadPt = (targetX: number, targetY: number): Position3D => {
+    if (!activeMask || pointInPolygon(targetX, targetY, activeMask)) {
+      return [targetX, targetY, getElevationAt(targetX, targetY) + 2.0];
+    }
+    let best = cells[0];
+    let bestDist = Infinity;
+    for (const c of cells) {
+      const d = Math.hypot(c.xM - targetX, c.yM - targetY);
+      if (d < bestDist) {
+        bestDist = d;
+        best = c;
+      }
+    }
+    return [best.xM, best.yM, best.zMslM + 2.0];
+  };
+
   const qSwX = minX + 0.25 * spanXM;
   const qSwY = minY + 0.25 * spanYM;
   const qNwX = minX + 0.25 * spanXM;
@@ -466,10 +525,10 @@ export function evaluateAoSwathAnalysis(
   const qNeY = minY + 0.75 * spanYM;
 
   const squadDeployCoords: readonly [Position3D, Position3D, Position3D, Position3D] = [
-    [qSwX, qSwY, getElevationAt(qSwX, qSwY) + 2.0],
-    [qNwX, qNwY, getElevationAt(qNwX, qNwY) + 2.0],
-    [qSeX, qSeY, getElevationAt(qSeX, qSeY) + 2.0],
-    [qNeX, qNeY, getElevationAt(qNeX, qNeY) + 2.0],
+    resolveSquadPt(qSwX, qSwY),
+    resolveSquadPt(qNwX, qNwY),
+    resolveSquadPt(qSeX, qSeY),
+    resolveSquadPt(qNeX, qNeY),
   ];
 
   return {

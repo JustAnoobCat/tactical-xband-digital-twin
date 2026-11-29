@@ -19,6 +19,7 @@ import { trustedHtml, sanitizeCssColor } from '../domSafety';
 
 export interface MapLayersPanelOptions {
   container: HTMLElement;
+  buttonContainer?: HTMLElement | null;
   registry: MapLayerRegistry;
   onChanged?: () => void;
   onOpenChange?: (open: boolean) => void;
@@ -310,7 +311,8 @@ export class MapLayersPanel {
     document.addEventListener('keydown', this.boundDocKeyDown);
 
     this.container.appendChild(this.popoverEl);
-    this.container.appendChild(this.buttonEl);
+    const btnHost = options.buttonContainer ?? this.container;
+    btnHost.appendChild(this.buttonEl);
 
     this.unsubscribeRegistry = this.registry.subscribe(() => {
       this.sync();

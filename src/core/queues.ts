@@ -82,6 +82,112 @@ export const QOS_PROFILES: Readonly<Record<number, QoSProfile>> = {
 };
 
 /**
+ * Power-of-2 circular deque for O(1) amortized FIFO / head-requeue packet storage.
+ * Eliminates O(N) head-removal and head-insertion array memory moves.
+ */
+export class PacketRingQueue {
+  private buf: (Packet | undefined)[];
+  private head: number = 0;
+  private tail: number = 0;
+  private count: number = 0;
+  private mask: number;
+
+  constructor(initialCapacity: number = 16) {
+    let cap = 16;
+    while (cap < initialCapacity) {
+      cap <<= 1;
+    }
+    this.buf = new Array<Packet | undefined>(cap);
+    this.mask = cap - 1;
+  }
+
+  public get length(): number {
+    return this.count;
+  }
+
+  public get capacity(): number {
+    return this.buf.length;
+  }
+
+  private grow(): void {
+    const oldCap = this.buf.length;
+    const newCap = oldCap << 1;
+    const nextBuf = new Array<Packet | undefined>(newCap);
+    for (let i = 0; i < this.count; i++) {
+      nextBuf[i] = this.buf[(this.head + i) & this.mask];
+    }
+    this.buf = nextBuf;
+    this.head = 0;
+    this.tail = this.count;
+    this.mask = newCap - 1;
+  }
+
+  public pushBack(pkt: Packet): void {
+    if (this.count === this.buf.length) {
+      this.grow();
+    }
+    this.buf[this.tail] = pkt;
+    this.tail = (this.tail + 1) & this.mask;
+    this.count += 1;
+  }
+
+  public pushFront(pkt: Packet): void {
+    if (this.count === this.buf.length) {
+      this.grow();
+    }
+    this.head = (this.head - 1) & this.mask;
+    this.buf[this.head] = pkt;
+    this.count += 1;
+  }
+
+  public popFront(): Packet | undefined {
+    if (this.count === 0) return undefined;
+    const pkt = this.buf[this.head];
+    this.buf[this.head] = undefined;
+    this.head = (this.head + 1) & this.mask;
+    this.count -= 1;
+    return pkt;
+  }
+
+  public peekFront(): Packet | undefined {
+    if (this.count === 0) return undefined;
+    return this.buf[this.head];
+  }
+
+  public at(index: number): Packet | undefined {
+    if (index < 0 || index >= this.count) return undefined;
+    return this.buf[(this.head + index) & this.mask];
+  }
+
+  public forEach(fn: (pkt: Packet, index: number) => void): void {
+    for (let i = 0; i < this.count; i++) {
+      const pkt = this.buf[(this.head + i) & this.mask];
+      if (pkt !== undefined) {
+        fn(pkt, i);
+      }
+    }
+  }
+
+  public *[Symbol.iterator](): IterableIterator<Packet> {
+    for (let i = 0; i < this.count; i++) {
+      const pkt = this.buf[(this.head + i) & this.mask];
+      if (pkt !== undefined) {
+        yield pkt;
+      }
+    }
+  }
+
+  public clear(): void {
+    for (let i = 0; i < this.count; i++) {
+      this.buf[(this.head + i) & this.mask] = undefined;
+    }
+    this.head = 0;
+    this.tail = 0;
+    this.count = 0;
+  }
+}
+
+/**
  * Bounded Strict-Priority Multi-Class Queue with Head-of-Line (HOL) sojourn tracking.
  */
 export class FQCoDelQueue {
@@ -170,16 +276,16 @@ export class FQCoDelQueue {
     }
   }
 
-  private readonly subqueues: Map<number, Packet[]>;
+  private readonly subqueues: Map<number, PacketRingQueue>;
 
   constructor(maxBufferPackets: number = 400, maxC2Packets: number = 120) {
     this.maxBufferPackets = maxBufferPackets;
     this.maxC2Packets = maxC2Packets;
     this.subqueues = new Map([
-      [69, []],
-      [65, []],
-      [67, []],
-      [70, []],
+      [69, new PacketRingQueue(128)],
+      [65, new PacketRingQueue(64)],
+      [67, new PacketRingQueue(256)],
+      [70, new PacketRingQueue(256)],
     ]);
   }
 
@@ -195,7 +301,7 @@ export class FQCoDelQueue {
     let bytes = 0;
     for (const q of this.subqueues.values()) {
       for (let i = 0; i < q.length; i++) {
-        bytes += q[i].sizeBytes;
+        bytes += q.at(i)!.sizeBytes;
       }
     }
     return bytes;
@@ -210,7 +316,7 @@ export class FQCoDelQueue {
     if (!q) return 0;
     let bytes = 0;
     for (let i = 0; i < q.length; i++) {
-      bytes += q[i].sizeBytes;
+      bytes += q.at(i)!.sizeBytes;
     }
     return bytes;
   }
@@ -225,8 +331,9 @@ export class FQCoDelQueue {
 
   public getHolDelayS(qos5qi: number, currentSimTimeS: number): number {
     const q = this.subqueues.get(qos5qi);
-    if (q && q.length > 0) {
-      return Math.max(0.0, currentSimTimeS - q[0].arrivalTimeS);
+    const headPkt = q?.peekFront();
+    if (headPkt) {
+      return Math.max(0.0, currentSimTimeS - headPkt.arrivalTimeS);
     }
     return 0.0;
   }
@@ -247,24 +354,24 @@ export class FQCoDelQueue {
 
     if (qos === 69) {
       if (targetQ.length >= this.maxC2Packets) {
-        const drop = targetQ.shift()!;
+        const drop = targetQ.popFront()!;
         evicted.push(drop);
       } else if (this.getTotalPackets() >= this.maxBufferPackets) {
         let dropped = false;
         for (const dropQos of [70, 67, 65]) {
           const dq = this.subqueues.get(dropQos)!;
           if (dq.length > 0) {
-            evicted.push(dq.shift()!);
+            evicted.push(dq.popFront()!);
             dropped = true;
             break;
           }
         }
         if (!dropped) {
-          evicted.push(targetQ.shift()!);
+          evicted.push(targetQ.popFront()!);
         }
       }
 
-      targetQ.push(packet);
+      targetQ.pushBack(packet);
       for (let i = 0; i < evicted.length; i++) {
         this.recordOverflowDrop(evicted[i].sizeBytes, 1, evicted[i].qos5qi);
       }
@@ -277,7 +384,7 @@ export class FQCoDelQueue {
       for (const dropQos of [70, 67, 65]) {
         const dq = this.subqueues.get(dropQos)!;
         if (dq.length > 0) {
-          evicted.push(dq.shift()!);
+          evicted.push(dq.popFront()!);
           dropped = true;
           break;
         }
@@ -290,7 +397,7 @@ export class FQCoDelQueue {
       }
     }
 
-    targetQ.push(packet);
+    targetQ.pushBack(packet);
     for (let i = 0; i < evicted.length; i++) {
       this.recordOverflowDrop(evicted[i].sizeBytes, 1, evicted[i].qos5qi);
     }
@@ -307,17 +414,17 @@ export class FQCoDelQueue {
     for (const qos of [69, 65, 67, 70]) {
       const q = this.subqueues.get(qos)!;
       while (q.length > 0) {
-        const pkt = q[0];
+        const pkt = q.peekFront()!;
 
         // Non-C2 packets that expired at head-of-line are discarded
         if (qos !== 69 && currentSimTimeS >= pkt.deadlineS) {
-          q.shift();
+          q.popFront();
           this.recordDelayDrop(pkt.sizeBytes, 1, pkt.qos5qi);
           continue;
         }
 
         if (pkt.sizeBytes <= remBytes) {
-          q.shift();
+          q.popFront();
           pkt.sojournTimeS = Math.max(0.0, currentSimTimeS - pkt.arrivalTimeS);
           served.push(pkt);
           remBytes -= pkt.sizeBytes;
@@ -346,7 +453,7 @@ export class FQCoDelQueue {
         continue;
       }
       pkt.sojournTimeS = 0.0;
-      q.unshift(pkt);
+      q.pushFront(pkt);
     }
   }
 
@@ -359,17 +466,16 @@ export class FQCoDelQueue {
 
     for (const qos of [65, 67, 70]) {
       const q = this.subqueues.get(qos)!;
-      const survivors: Packet[] = [];
-      for (let i = 0; i < q.length; i++) {
-        const pkt = q[i];
+      const initialLen = q.length;
+      for (let i = 0; i < initialLen; i++) {
+        const pkt = q.popFront()!;
         if (currentSimTimeS >= pkt.deadlineS) {
           pruned.push(pkt);
           this.recordDelayDrop(pkt.sizeBytes, 1, pkt.qos5qi);
         } else {
-          survivors.push(pkt);
+          q.pushBack(pkt);
         }
       }
-      this.subqueues.set(qos, survivors);
     }
 
     return pruned;
@@ -377,7 +483,7 @@ export class FQCoDelQueue {
 
   public reset(): void {
     for (const q of this.subqueues.values()) {
-      q.length = 0;
+      q.clear();
     }
     this.classDropCounts.set(69, 0);
     this.classDropCounts.set(65, 0);

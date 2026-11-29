@@ -17,6 +17,15 @@ import {
 import { evaluateCursorRfProbe } from '../core/cursorProbeEngine.ts';
 import { evaluateAoSwathAnalysis } from '../core/aoSwathScannerEngine.ts';
 import {
+  buildRectanglePolygon,
+  computeRegionBounds,
+  createDefaultAoRegionAt,
+  createPolygonAoRegion,
+  scaleAoRegion,
+  type ActiveAoRegionShape,
+  type RegionShapeType,
+} from '../core/aoShapeGeometry.ts';
+import {
   computeTransectRfMetrics,
   OBSTACLE_PRESETS,
 } from '../ui/terrainAnalysisController.ts';
@@ -591,49 +600,130 @@ export function initTerrainToolboxCoordinator(ctx: AppContext) {
     }
   }
 
+  function syncActiveRegionShapeToSaved(createIfMissing: boolean = false): void {
+    const shape = state.tbActiveRegionShape;
+    if (!shape || shape.points.length < 3) return;
+    const b = computeRegionBounds(shape.points);
+    state.tbAoSwathBox = { x1: b.minX, y1: b.minY, x2: b.maxX, y2: b.maxY };
+    const geoPoints = shape.points.map(pt => {
+      const geo = mainTerrainEngine.worldToLatLon(pt.x, pt.y);
+      return { x: pt.x, y: pt.y, lng: geo.lonDeg, lat: geo.latDeg };
+    });
+    const existing = state.terrainRegions.find(r => r.id === state.tbSelectedRegionId) || null;
+    if (existing) {
+      existing.points = geoPoints;
+      existing.shape = shape.shape;
+      existing.centerX = shape.centerX;
+      existing.centerY = shape.centerY;
+      existing.radiusM = shape.radiusM;
+      existing.rotationDeg = shape.rotationDeg;
+    } else if (createIfMissing) {
+      const newRegion = {
+        id: state.nextTerrainRegionId++,
+        shape: shape.shape,
+        centerX: shape.centerX,
+        centerY: shape.centerY,
+        radiusM: shape.radiusM,
+        rotationDeg: shape.rotationDeg,
+        points: geoPoints,
+        color: '#f59e0b',
+        visible: true,
+      };
+      state.terrainRegions.push(newRegion);
+      state.tbSelectedRegionId = newRegion.id;
+    }
+  }
+
+  function syncRegionShapeUiButtons(): void {
+    document.querySelectorAll<HTMLButtonElement>('[data-region-shape]').forEach(btn => {
+      const isSelected = btn.dataset.regionShape === state.tbRegionShape;
+      btn.classList.toggle('active', isSelected);
+      btn.setAttribute('aria-pressed', String(isSelected));
+    });
+    const hasActiveShape = Boolean(state.tbActiveRegionShape && state.tbActiveRegionShape.points.length >= 3);
+    const downBtn = $<HTMLButtonElement>('btn-region-scale-down');
+    const upBtn = $<HTMLButtonElement>('btn-region-scale-up');
+    const clrBtn = $<HTMLButtonElement>('btn-region-clear-active');
+    if (downBtn) downBtn.disabled = !hasActiveShape;
+    if (upBtn) upBtn.disabled = !hasActiveShape;
+    if (clrBtn) clrBtn.disabled = !hasActiveShape && state.terrainRegionDraft.length === 0;
+  }
+
   function recomputeRegionZonal(): void {
     const activeRegion =
       state.terrainRegions.find(r => r.id === state.tbSelectedRegionId) ||
       state.terrainRegions[state.terrainRegions.length - 1] ||
       null;
-    if (!activeRegion && !state.tbAoSwathBox) {
+
+    if (!state.tbActiveRegionShape) {
+      if (activeRegion && Array.isArray(activeRegion.points) && activeRegion.points.length >= 3) {
+        const pts = activeRegion.points.map((p: any) => ({ x: Number(p.x ?? 0), y: Number(p.y ?? 0) }));
+        const b = computeRegionBounds(pts);
+        const savedShape = (activeRegion.shape as RegionShapeType | undefined) || 'polygon';
+        state.tbActiveRegionShape = {
+          shape: savedShape,
+          points: pts,
+          centerX: Number.isFinite(activeRegion.centerX) ? activeRegion.centerX : b.cx,
+          centerY: Number.isFinite(activeRegion.centerY) ? activeRegion.centerY : b.cy,
+          radiusM: Number.isFinite(activeRegion.radiusM)
+            ? activeRegion.radiusM
+            : Math.max(250, Math.hypot(b.widthM, b.heightM) * 0.5),
+          rotationDeg: Number.isFinite(activeRegion.rotationDeg) ? activeRegion.rotationDeg : 0,
+        };
+      } else if (state.tbAoSwathBox) {
+        const minX0 = Math.min(state.tbAoSwathBox.x1, state.tbAoSwathBox.x2);
+        const maxX0 = Math.max(state.tbAoSwathBox.x1, state.tbAoSwathBox.x2);
+        const minY0 = Math.min(state.tbAoSwathBox.y1, state.tbAoSwathBox.y2);
+        const maxY0 = Math.max(state.tbAoSwathBox.y1, state.tbAoSwathBox.y2);
+        const pts = buildRectanglePolygon(minX0, minY0, maxX0, maxY0);
+        const b = computeRegionBounds(pts);
+        state.tbActiveRegionShape = {
+          shape: 'rectangle',
+          points: pts,
+          centerX: b.cx,
+          centerY: b.cy,
+          radiusM: Math.max(250, Math.hypot(b.widthM, b.heightM) * 0.5),
+          rotationDeg: 0,
+        };
+      }
+    }
+
+    const activeShape = state.tbActiveRegionShape;
+    if (!activeShape && !activeRegion && !state.tbAoSwathBox) {
       state.tbZonalStats = null;
       state.tbRegionSummitResult = null;
       state.tbAoSwathReport = null;
-      setText('tb-region-dimensions', '-- km × -- km | -- km @ --°');
+      setText('tb-region-dimensions', '-- km × -- km');
       setText('tb-region-bounds', '--');
       setText('tb-region-area', '-- km²');
+      setText('tb-region-live-area', 'Area: --');
       setText('tb-region-summit', '-- m @ (--, --)');
       setText('tb-region-valley-floor', '-- m MSL (ΔZ -- m)');
       setText('tb-region-mean', '-- m');
       setText('tb-region-minmax', '-- / -- m');
       setText('tb-region-std', '-- m');
       setText('tb-region-ruggedness', 'TRI -- m / --°');
-      setText('tb-region-los-pct', '--% (0/64)');
+      setText('tb-region-los-pct', '--% (0/0)');
       setText('tb-region-sinr-stats', '-- dB | Dead-Zone --%');
+      syncRegionShapeUiButtons();
       renderToolboxDrawer();
       refreshToolboxActionGates();
       return;
     }
 
     let minX: number, maxX: number, minY: number, maxY: number;
-    if (state.tbAoSwathBox) {
+    if (activeShape && activeShape.points.length >= 3) {
+      const b = computeRegionBounds(activeShape.points);
+      minX = b.minX;
+      maxX = b.maxX;
+      minY = b.minY;
+      maxY = b.maxY;
+      state.tbAoSwathBox = { x1: minX, y1: minY, x2: maxX, y2: maxY };
+    } else if (state.tbAoSwathBox) {
       minX = Math.min(state.tbAoSwathBox.x1, state.tbAoSwathBox.x2);
       maxX = Math.max(state.tbAoSwathBox.x1, state.tbAoSwathBox.x2);
       minY = Math.min(state.tbAoSwathBox.y1, state.tbAoSwathBox.y2);
       maxY = Math.max(state.tbAoSwathBox.y1, state.tbAoSwathBox.y2);
-    } else if (activeRegion) {
-      minX = Infinity;
-      maxX = -Infinity;
-      minY = Infinity;
-      maxY = -Infinity;
-      for (const p of activeRegion.points) {
-        if (p.x < minX) minX = p.x;
-        if (p.x > maxX) maxX = p.x;
-        if (p.y < minY) minY = p.y;
-        if (p.y > maxY) maxY = p.y;
-      }
-      state.tbAoSwathBox = { x1: minX, y1: minY, x2: maxX, y2: maxY };
     } else {
       return;
     }
@@ -660,7 +750,10 @@ export function initTerrainToolboxCoordinator(ctx: AppContext) {
         const e = sampleDemSafe(simCtx.terrainEngine, x, y).elevationM;
         return Number.isFinite(e) ? e : 0;
       },
-      8
+      10,
+      undefined,
+      undefined,
+      activeShape ? activeShape.points : undefined
     );
 
     const rep = state.tbAoSwathReport;
@@ -684,15 +777,20 @@ export function initTerrainToolboxCoordinator(ctx: AppContext) {
       state.tbZonalStats = analyzeRegionZonal(simCtx, activeRegion, { includeObstacles: true, nodeType });
     }
 
-    setText(
-      'tb-region-dimensions',
-      `${rep.widthKm.toFixed(2)} km × ${rep.heightKm.toFixed(2)} km | ${rep.diagonalKm.toFixed(2)} km @ ${rep.diagonalAzimuthDeg.toFixed(1)}°`
-    );
+    const dimText =
+      activeShape && (activeShape.shape === 'circle' || activeShape.shape === 'hexagon')
+        ? `${activeShape.shape === 'circle' ? 'Circle' : 'Hex'} R=${(activeShape.radiusM / 1000).toFixed(2)} km (Ø${((activeShape.radiusM * 2) / 1000).toFixed(1)} km)`
+        : activeShape && activeShape.shape === 'polygon'
+          ? `Polygon (${activeShape.points.length} vertices)`
+          : `${rep.widthKm.toFixed(2)} km × ${rep.heightKm.toFixed(2)} km`;
+
+    setText('tb-region-dimensions', dimText);
     setText(
       'tb-region-bounds',
       `[${(rep.minX / 1000).toFixed(1)}, ${(rep.minY / 1000).toFixed(1)}] to [${(rep.maxX / 1000).toFixed(1)}, ${(rep.maxY / 1000).toFixed(1)}] km`
     );
     setText('tb-region-area', `${rep.areaKm2.toFixed(2)} km²`);
+    setText('tb-region-live-area', `Area: ${rep.areaKm2.toFixed(1)} km²`);
     setText(
       'tb-region-summit',
       `${Math.round(rep.summitPeak.zMslM)} m @ (${summitGeo.latDeg.toFixed(3)}°N, ${summitGeo.lonDeg.toFixed(3)}°E)`
@@ -708,15 +806,15 @@ export function initTerrainToolboxCoordinator(ctx: AppContext) {
     );
     setText('tb-region-std', `σ ${rep.stdElevM.toFixed(1)} m | TRI ${rep.triM.toFixed(1)} m`);
     setText('tb-region-ruggedness', `TRI ${rep.triM.toFixed(1)} m · ${rep.meanSlopeDeg.toFixed(1)}°`);
-    setText(
-      'tb-region-los-pct',
-      `${rep.losCoveragePct.toFixed(1)}% (${Math.round(rep.losCoveragePct * 0.64)}/64)`
-    );
+    const totalEvalCells = Math.max(1, rep.cells.length);
+    const losEvalCells = Math.round((rep.losCoveragePct / 100) * totalEvalCells);
+    setText('tb-region-los-pct', `${rep.losCoveragePct.toFixed(1)}% (${losEvalCells}/${totalEvalCells})`);
     setText(
       'tb-region-sinr-stats',
       `Mean ${rep.meanSinrDb.toFixed(1)} dB [${rep.minSinrDb.toFixed(1)} .. ${rep.maxSinrDb.toFixed(1)}] | Outage ${rep.deadZonePct.toFixed(1)}%`
     );
 
+    syncRegionShapeUiButtons();
     refreshToolboxActionGates();
     renderMode1Provenance();
     renderToolboxDrawer();
@@ -894,6 +992,7 @@ export function initTerrainToolboxCoordinator(ctx: AppContext) {
           <button id="tb-export-csv-btn" type="button">Export CSV</button>
         </div>`;
 
+      drawer.classList.remove('is-collapsed');
       const cvs = $<HTMLCanvasElement>('tb-transect-canvas');
       if (cvs) {
         renderTransectProfileCanvas(cvs, res, state.tbHoveredSampleIdx);
@@ -962,6 +1061,7 @@ export function initTerrainToolboxCoordinator(ctx: AppContext) {
         `
             : ''
         }`;
+      drawer.classList.remove('is-collapsed');
       const polarCvs = $<HTMLCanvasElement>('tb-polar-canvas');
       if (polarCvs && vs) renderPolarHorizonChart(polarCvs, vs);
       const sweepCvs = $<HTMLCanvasElement>('tb-sweep-canvas');
@@ -1138,25 +1238,32 @@ export function initTerrainToolboxCoordinator(ctx: AppContext) {
       return;
     }
     if (state.terrainToolMode === 'region') {
+      if (state.tbRegionShape !== 'polygon') {
+        // Click placement (e.g. Geo mode or single-click fallback) drops a clean 3.5 km default shape
+        state.tbActiveRegionShape = createDefaultAoRegionAt(state.tbRegionShape, point.x, point.y, 3500);
+        state.tbSelectedRegionId = null;
+        syncActiveRegionShapeToSaved(true);
+        state.terrainToolMode = 'idle';
+        recomputeRegionZonal();
+        setTerrainToolStatus(
+          `${state.tbRegionShape.toUpperCase()} area placed. Drag handles to resize or drag inside to move.`
+        );
+        refreshTerrainToolbox();
+        actions.updateMapLibreToolSources();
+        if (state.terrainMapMode !== 'maplibre') actions.drawRadar();
+        return;
+      }
       state.terrainRegionDraft.push(point);
-      if (state.terrainRegionDraft.length >= 2) {
-        let minX = Infinity,
-          maxX = -Infinity,
-          minY = Infinity,
-          maxY = -Infinity;
-        for (const p of state.terrainRegionDraft) {
-          if (p.x < minX) minX = p.x;
-          if (p.x > maxX) maxX = p.x;
-          if (p.y < minY) minY = p.y;
-          if (p.y > maxY) maxY = p.y;
-        }
-        state.tbAoSwathBox = { x1: minX, y1: minY, x2: maxX, y2: maxY };
+      if (state.terrainRegionDraft.length >= 3) {
+        state.tbActiveRegionShape = createPolygonAoRegion(
+          state.terrainRegionDraft.map(p => ({ x: p.x, y: p.y }))
+        );
         recomputeRegionZonal();
       }
       const liveArea = state.terrainRegionDraft.length >= 3 ? computePolygonAreaKm2(state.terrainRegionDraft) : 0;
       setText('tb-region-live-area', liveArea > 0 ? `Area: ${liveArea.toFixed(2)} km²` : 'Area: --');
       setTerrainToolStatus(
-        `${state.terrainRegionDraft.length} point${state.terrainRegionDraft.length === 1 ? '' : 's'} selected. Finish at 3+.`
+        `${state.terrainRegionDraft.length} vertex${state.terrainRegionDraft.length === 1 ? '' : 'es'} placed. Click Finish at 3+.`
       );
       refreshTerrainToolbox();
       actions.updateMapLibreToolSources();
@@ -1235,19 +1342,28 @@ export function initTerrainToolboxCoordinator(ctx: AppContext) {
 
   function finishTerrainRegion() {
     if (state.terrainRegionDraft.length < 3) {
-      if (state.tbAoSwathBox) {
-        setTerrainToolStatus('AO Swath locked.');
+      if (state.tbActiveRegionShape || state.tbAoSwathBox) {
+        syncActiveRegionShapeToSaved(true);
+        setTerrainToolStatus('Area locked. Drag handles to resize or drag inside to move.');
         state.terrainToolMode = 'idle';
         refreshTerrainToolbox();
         recomputeRegionZonal();
+        actions.updateMapLibreToolSources();
         if (state.terrainMapMode !== 'maplibre') actions.drawRadar();
         return;
       }
-      setTerrainToolStatus('A region needs at least three points.');
+      setTerrainToolStatus('A free polygon needs at least three vertices.');
       return;
     }
+    const polyShape = createPolygonAoRegion(state.terrainRegionDraft.map(p => ({ x: p.x, y: p.y })));
+    state.tbActiveRegionShape = polyShape;
     const newRegion = {
       id: state.nextTerrainRegionId++,
+      shape: 'polygon' as RegionShapeType,
+      centerX: polyShape.centerX,
+      centerY: polyShape.centerY,
+      radiusM: polyShape.radiusM,
+      rotationDeg: 0,
       points: state.terrainRegionDraft.map(point => ({ ...point })),
       color: '#f59e0b',
       visible: true,
@@ -1257,7 +1373,7 @@ export function initTerrainToolboxCoordinator(ctx: AppContext) {
     state.terrainRegionDraft = [];
     state.terrainToolMode = 'idle';
     state.tbRubberBandPoint = null;
-    setTerrainToolStatus(`Saved region #${newRegion.id} with ${newRegion.points.length} vertices.`);
+    setTerrainToolStatus(`Saved polygon #${newRegion.id} (${newRegion.points.length} vertices). Drag vertices to reshape.`);
     recomputeRegionZonal();
     refreshTerrainToolbox();
     actions.updateMapLibreToolSources();
@@ -1276,6 +1392,10 @@ export function initTerrainToolboxCoordinator(ctx: AppContext) {
     state.tbHoveredSampleIdx = null;
     state.tbAoSwathAnchor = null;
     state.tbDraggedAoCorner = null;
+    state.tbDraggedRegionHandle = null;
+    state.tbRegionMoveOrigin = null;
+    state.tbRegionDrawAnchor = null;
+    state.tbRegionDrawMoved = false;
     state.tbObsDrawingAnchor = null;
     state.tbObsRubberBandPoint = null;
     $('tb-picking-bar')?.setAttribute('hidden', '');
@@ -1335,7 +1455,13 @@ export function initTerrainToolboxCoordinator(ctx: AppContext) {
       } else if (state.terrainToolMode === 'probe') {
         pickingLabel.textContent = 'Click site on map for 360° probe…';
       } else if (state.terrainToolMode === 'region') {
-        pickingLabel.textContent = `Region: ${state.terrainRegionDraft.length} pt${state.terrainRegionDraft.length === 1 ? '' : 's'} — click 3+`;
+        const shapeMode = state.tbRegionShape || 'circle';
+        if (shapeMode === 'polygon') {
+          pickingLabel.textContent = `Polygon: ${state.terrainRegionDraft.length} pt${state.terrainRegionDraft.length === 1 ? '' : 's'} — click 3+`;
+        } else {
+          const shapeName = shapeMode === 'circle' ? 'Circle' : shapeMode === 'hexagon' ? 'Hexagon' : 'Rectangle';
+          pickingLabel.textContent = `${shapeName}: drag on map to draw (or drag handles to resize)`;
+        }
       } else if (state.terrainToolMode === 'bridge-a') {
         pickingLabel.textContent = 'Click Bridge Endpoint A on map…';
       } else if (state.terrainToolMode === 'bridge-b') {
@@ -1351,7 +1477,7 @@ export function initTerrainToolboxCoordinator(ctx: AppContext) {
         pickingFinishBtn.hidden = false;
         pickingFinishBtn.textContent = 'Done';
         pickingFinishBtn.disabled = state.tbTransectWaypoints.length < 2;
-      } else if (state.terrainToolMode === 'region') {
+      } else if (state.terrainToolMode === 'region' && state.tbRegionShape === 'polygon') {
         pickingFinishBtn.hidden = false;
         pickingFinishBtn.textContent = 'Finish';
         pickingFinishBtn.disabled = state.terrainRegionDraft.length < 3;
@@ -1405,7 +1531,11 @@ export function initTerrainToolboxCoordinator(ctx: AppContext) {
       } else if (state.tbActiveMode === 'probe') {
         banner.textContent = 'Click any spot to probe 8 GHz signal quality to aircraft.';
       } else if (state.tbActiveMode === 'region') {
-        banner.textContent = 'Pick a quick scan size below, or Click corners · Dbl-click to finish.';
+        const shapeMode = state.tbRegionShape || 'circle';
+        banner.textContent =
+          shapeMode === 'polygon'
+            ? 'Pick a quick scan size below, or Click corners · Dbl-click to finish.'
+            : `Drag on map to draw a ${shapeMode === 'circle' ? 'Circle' : shapeMode === 'hexagon' ? 'Hexagon' : 'Rectangle'} · Drag handles to resize or drag inside to move.`;
       } else if (state.tbActiveMode === 'obstacle') {
         banner.textContent = 'Click map to drop barrier, or select a ground node to block its link.';
       } else {
@@ -1811,10 +1941,40 @@ export function initTerrainToolboxCoordinator(ctx: AppContext) {
           state.tbActiveMode = 'region';
           state.terrainToolMode = 'region';
           state.terrainRegionDraft = [];
+          state.tbRegionDrawAnchor = null;
+          state.tbRegionDrawMoved = false;
+          const hint =
+            state.tbRegionShape === 'polygon'
+              ? 'Click map to place polygon vertices (3+ points), then click Finish.'
+              : `Click and drag on map to draw ${state.tbRegionShape} (or click once for 3.5 km default).`;
+          setTerrainToolStatus(hint);
+          syncRegionShapeUiButtons();
           refreshTerrainToolbox();
         },
         setAoSwathBox: (b: any) => {
           state.tbAoSwathBox = b;
+          if (b && Number.isFinite(b.x1) && Number.isFinite(b.x2) && Number.isFinite(b.y1) && Number.isFinite(b.y2)) {
+            const cx = (b.x1 + b.x2) * 0.5;
+            const cy = (b.y1 + b.y2) * 0.5;
+            const radiusM = Math.max(500, Math.min(Math.abs(b.x2 - b.x1), Math.abs(b.y2 - b.y1)) * 0.5);
+            const targetShape: RegionShapeType =
+              state.tbRegionShape === 'polygon' ? 'rectangle' : state.tbRegionShape;
+            state.tbActiveRegionShape =
+              targetShape === 'rectangle'
+                ? {
+                    shape: 'rectangle',
+                    points: buildRectanglePolygon(b.x1, b.y1, b.x2, b.y2),
+                    centerX: cx,
+                    centerY: cy,
+                    radiusM,
+                    rotationDeg: 0,
+                  }
+                : createDefaultAoRegionAt(targetShape, cx, cy, radiusM);
+            syncActiveRegionShapeToSaved(true);
+            actions.updateMapLibreToolSources();
+          } else {
+            state.tbActiveRegionShape = null;
+          }
         },
         getAoSwathReport: () => state.tbAoSwathReport,
         clearBridge: () => {
@@ -1829,9 +1989,14 @@ export function initTerrainToolboxCoordinator(ctx: AppContext) {
           if (idx < 0) return;
           if (act === 'delete') {
             state.terrainRegions.splice(idx, 1);
-            if (state.tbSelectedRegionId === id) state.tbSelectedRegionId = state.terrainRegions[0]?.id ?? null;
+            if (state.tbSelectedRegionId === id) {
+              state.tbSelectedRegionId = state.terrainRegions[0]?.id ?? null;
+              state.tbActiveRegionShape = null;
+              state.tbAoSwathBox = null;
+            }
           } else if (act === 'select') {
             state.tbSelectedRegionId = id;
+            state.tbActiveRegionShape = null;
           } else if (act === 'visibility') {
             state.terrainRegions[idx].visible = Boolean(val);
           } else if (act === 'color') {
@@ -1839,12 +2004,78 @@ export function initTerrainToolboxCoordinator(ctx: AppContext) {
           }
           recomputeRegionZonal();
           refreshTerrainToolbox();
+          actions.updateMapLibreToolSources();
           actions.drawRadar();
         },
         applyDemQuickPreset: (id: string) => window.applyDemQuickPreset?.(id),
       })
     );
     toolboxPrecisionUi.mount();
+
+    // Bind Area Coverage Shape Selector (Circle / Hex / Rect / Polygon) & Quick Resize buttons
+    document.querySelectorAll<HTMLButtonElement>('[data-region-shape]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const nextShape = (btn.dataset.regionShape || 'circle') as RegionShapeType;
+        state.tbRegionShape = nextShape;
+        // If an area already exists and user picks a parametric shape, morph it immediately
+        if (state.tbActiveRegionShape && nextShape !== 'polygon') {
+          const cur = state.tbActiveRegionShape;
+          const b = computeRegionBounds(cur.points);
+          const eqRadius =
+            cur.shape === 'circle' || cur.shape === 'hexagon'
+              ? cur.radiusM
+              : Math.max(500, Math.min(b.widthM, b.heightM) * 0.5);
+          state.tbActiveRegionShape = createDefaultAoRegionAt(nextShape, cur.centerX, cur.centerY, eqRadius);
+          syncActiveRegionShapeToSaved(true);
+          recomputeRegionZonal();
+          actions.updateMapLibreToolSources();
+          setTerrainToolStatus(`Converted area to ${nextShape.toUpperCase()}. Drag handles to resize.`);
+        } else {
+          setTerrainToolStatus(
+            nextShape === 'polygon'
+              ? 'Free Polygon selected — click Draw Area then click vertices on map.'
+              : `${nextShape.toUpperCase()} shape selected — click Draw Area and drag on map.`
+          );
+        }
+        syncRegionShapeUiButtons();
+        actions.drawRadar();
+      });
+    });
+
+    $('btn-region-scale-down')?.addEventListener('click', () => {
+      if (!state.tbActiveRegionShape) return;
+      state.tbActiveRegionShape = scaleAoRegion(state.tbActiveRegionShape, 0.85);
+      syncActiveRegionShapeToSaved(false);
+      recomputeRegionZonal();
+      actions.updateMapLibreToolSources();
+      actions.drawRadar();
+    });
+
+    $('btn-region-scale-up')?.addEventListener('click', () => {
+      if (!state.tbActiveRegionShape) return;
+      state.tbActiveRegionShape = scaleAoRegion(state.tbActiveRegionShape, 1.15);
+      syncActiveRegionShapeToSaved(false);
+      recomputeRegionZonal();
+      actions.updateMapLibreToolSources();
+      actions.drawRadar();
+    });
+
+    $('btn-region-clear-active')?.addEventListener('click', () => {
+      state.tbActiveRegionShape = null;
+      state.tbAoSwathBox = null;
+      state.tbAoSwathReport = null;
+      state.terrainRegionDraft = [];
+      state.terrainRegions = [];
+      state.tbSelectedRegionId = null;
+      state.terrainToolMode = 'idle';
+      recomputeRegionZonal();
+      refreshTerrainToolbox();
+      actions.updateMapLibreToolSources();
+      actions.drawRadar();
+      setTerrainToolStatus('Area scan cleared.');
+    });
+
+    syncRegionShapeUiButtons();
     setTerrainToolboxExpanded(false);
   }
 

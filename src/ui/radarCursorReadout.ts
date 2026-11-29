@@ -270,3 +270,20 @@ export function renderCursorHudHtml(readout: RadarCursorReadoutResult): string {
   `.trim();
 }
 
+/**
+ * Generates compact, plain-text cursor readout suitable for textContent inside
+ * the single-line bottom map HUD footer dock (zero innerHTML).
+ * Example: "34.5012°N, 76.5021°E · 4,120 m MSL" or "34.5012°N, 76.5021°E · Out of DEM"
+ */
+export function formatCompactCursorReadoutText(readout: RadarCursorReadoutResult): string {
+  if (!readout.isInsideRadar) {
+    return 'Outside map';
+  }
+  const latStr = `${Math.abs(readout.latDeg).toFixed(4)}°${readout.latDeg >= 0 ? 'N' : 'S'}`;
+  const lonStr = `${Math.abs(readout.lonDeg).toFixed(4)}°${readout.lonDeg >= 0 ? 'E' : 'W'}`;
+  const isOutOfCoverage = readout.terrainElevationFormatted === 'N/A' || !readout.isWithinCoverage;
+  const elevText = isOutOfCoverage
+    ? 'Out of DEM'
+    : `${Math.round(readout.terrainElevationMslM ?? 0).toLocaleString('en-US')} m MSL`;
+  return `${latStr}, ${lonStr} · ${elevText}`;
+}

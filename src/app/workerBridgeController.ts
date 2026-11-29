@@ -23,6 +23,7 @@ export function initWorkerBridgeController(ctx: AppContext): void {
     simEpochStore,
     diagnosticsTracker,
     flightRecorder,
+    dataCommVisualizer,
   } = engines;
 
   let systemHealthHudInstance: SystemHealthHud | null = null;
@@ -31,6 +32,9 @@ export function initWorkerBridgeController(ctx: AppContext): void {
       systemHealthHudInstance = new SystemHealthHud({
         getWorldTileLayer: () => actions.getRadarWorldTileLayer(),
         getRecordedEventCount: () => flightRecorder.getEventCount(),
+        getGpuBackend: () =>
+          state.threeController?.getActiveGpuBackend?.() ??
+          (typeof window === 'undefined' ? 'headless' : 'webgl2'),
       });
     }
     return systemHealthHudInstance;
@@ -58,7 +62,9 @@ export function initWorkerBridgeController(ctx: AppContext): void {
   function syncTelemetrySubscriptionProfile(activeTabId: string): void {
     const linkProfile =
       activeTabId === 'tab-terrain' ||
-      Boolean(mapLayerRegistry?.isLayerVisible?.('rf.fresnelZone'));
+      Boolean(mapLayerRegistry?.isLayerVisible?.('rf.fresnelZone')) ||
+      Boolean(mapLayerRegistry?.isLayerVisible?.('rf.losAnalysis')) ||
+      Boolean(mapLayerRegistry?.isLayerVisible?.('rf.obstructionPoints'));
     const vsaConstellation = activeTabId === 'tab-terminal';
     const pduDissector = activeTabId === 'tab-scheduler';
     sendCommand({
@@ -96,8 +102,21 @@ export function initWorkerBridgeController(ctx: AppContext): void {
         }
       }
       obstacleEditor.markSimulationFrameAdvanced();
-      state.latestTelemetry = msg.frame;
-      flightRecorder.observeFrame(msg.frame);
+      const prevFresnel = state.latestTelemetry?.selected_node_fresnel;
+      if (
+        !msg.frame.selected_node_fresnel?.profile &&
+        prevFresnel?.profile &&
+        prevFresnel.profile.selectedGroundNodeId === msg.frame.selected_node_id
+      ) {
+        state.latestTelemetry = {
+          ...msg.frame,
+          selected_node_fresnel: prevFresnel,
+        };
+      } else {
+        state.latestTelemetry = msg.frame;
+      }
+      flightRecorder.observeFrame(state.latestTelemetry);
+      dataCommVisualizer.ingestLiveTelemetry(state.latestTelemetry);
       const currentNodeIds = new Set((msg.frame.nodes_telemetry || []).map(node => node.node_id));
       const priorSelectedNodeId = state.selectedNodeId;
       if (!currentNodeIds.has(state.selectedNodeId)) {
@@ -244,10 +263,15 @@ export function initWorkerBridgeController(ctx: AppContext): void {
           }
         : null;
       state.terrainNeedsRender = true;
+      state.radarNeedsRender = true;
       actions.scheduleAnimationLoop();
+      if (state.terrainMapMode === 'maplibre') {
+        actions.updateMapLibreOverlay();
+      }
       if (state.isPaused && !historyController.isInspecting && state.latestTelemetry) {
         actions.updateDashboardDOM(state.latestTelemetry, true);
         actions.drawFresnel();
+        actions.drawRadar();
       }
     } else if (msg.type === 'CUSTOM_DEM_LOADED') {
       if (msg.bounds) {

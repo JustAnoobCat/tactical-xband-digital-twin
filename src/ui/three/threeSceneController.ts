@@ -114,7 +114,7 @@ export class ThreeSceneController extends ThreeSceneManager {
     const directHit = hits.find(
       (h) =>
         isObjectVisibleInHierarchy(h.object) &&
-        (typeof h.object.userData?.nodeId === 'number' || h.object.userData?.isAcn === true)
+        this.tacticalEntityManager.resolveNodeIdFromHit(h) !== null
     );
     const terrainHit = hits.find((h) => h.object === terrainMesh);
 
@@ -122,17 +122,17 @@ export class ThreeSceneController extends ThreeSceneManager {
       if (terrainHit && terrainHit.distance < directHit.distance) {
         return null;
       }
-      if (directHit.object.userData?.isAcn === true || directHit.object.userData?.nodeId === -1) {
+      const resolvedId = this.tacticalEntityManager.resolveNodeIdFromHit(directHit);
+      if (resolvedId === -1) {
         this.tacticalEntityManager.triggerNodeSelected(-1);
         return -1;
       }
-      const nodeId = directHit.object.userData?.nodeId;
-      if (typeof nodeId === 'number' && nodeId >= 0 && nodeId < MAX_ACTIVE_GROUND_NODES) {
-        if (this.tacticalEntityManager.isNodeContactOccluded(nodeId)) {
+      if (typeof resolvedId === 'number' && resolvedId >= 0 && resolvedId < MAX_ACTIVE_GROUND_NODES) {
+        if (this.tacticalEntityManager.isNodeContactOccluded(resolvedId)) {
           return null;
         }
-        this.tacticalEntityManager.triggerNodeSelected(nodeId);
-        return nodeId;
+        this.tacticalEntityManager.triggerNodeSelected(resolvedId);
+        return resolvedId;
       }
     }
 

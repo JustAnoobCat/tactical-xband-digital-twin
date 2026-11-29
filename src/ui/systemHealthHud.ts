@@ -10,10 +10,15 @@ import { computeTelemetryStateDigest } from '../core/flightRecorder';
 import { evaluateWorkerRealTimeProfile } from '../core/workerJitterProfiler';
 import { getAirGapOfflineOnly, type WorldTileLayer } from './worldTileLayer';
 
+import type { GpuBackendType } from './three/threeTypes';
+
 export type RuntimePlatformLabel = 'Tauri v2' | 'Electron' | 'Browser PWA';
+export type GpuBackendLabel = 'WEBGPU' | 'WEBGL2' | 'HEADLESS';
 
 export interface SystemHealthSnapshot {
   readonly computeKernel: 'RUST/WASM' | 'TS FALLBACK';
+  readonly gpuBackend: GpuBackendType;
+  readonly gpuBackendText: GpuBackendLabel;
   readonly pacingP50Ms: number;
   readonly pacingP95Ms: number;
   readonly pacingText: string;
@@ -33,6 +38,7 @@ export interface SystemHealthHudOptions {
   readonly getWorldTileLayer?: () => WorldTileLayer | null;
   readonly getAirGapOffline?: () => boolean;
   readonly getRecordedEventCount?: () => number;
+  readonly getGpuBackend?: () => GpuBackendType;
 }
 
 export interface SystemHealthUpdateInput {
@@ -43,6 +49,7 @@ export interface SystemHealthUpdateInput {
   readonly rollingInterFrameDeltas?: readonly number[];
   readonly recordedEventsCount?: number;
   readonly airGapLocked?: boolean;
+  readonly gpuBackend?: GpuBackendType;
 }
 
 const MAX_ROLLING_SAMPLES = 200;
@@ -77,11 +84,18 @@ export function readJsHeapMemoryText(): string {
   return 'N/A';
 }
 
+export function formatGpuBackendLabel(backend: GpuBackendType): GpuBackendLabel {
+  if (backend === 'webgpu') return 'WEBGPU';
+  if (backend === 'headless') return 'HEADLESS';
+  return 'WEBGL2';
+}
+
 export class SystemHealthHud {
   private readonly doc: Document | undefined;
   private readonly getWorldTileLayer?: () => WorldTileLayer | null;
   private readonly getAirGapOffline?: () => boolean;
   private readonly getRecordedEventCount?: () => number;
+  private readonly getGpuBackend?: () => GpuBackendType;
   private readonly stepSamples: number[] = [];
   private readonly interFrameDeltas: number[] = [];
   private lastSnapshot: SystemHealthSnapshot | null = null;
@@ -92,6 +106,7 @@ export class SystemHealthHud {
     this.getWorldTileLayer = options.getWorldTileLayer;
     this.getAirGapOffline = options.getAirGapOffline;
     this.getRecordedEventCount = options.getRecordedEventCount;
+    this.getGpuBackend = options.getGpuBackend;
     if (options.container && this.doc) {
       this.ensureChildNodes(options.container, this.doc);
     }
@@ -118,6 +133,7 @@ export class SystemHealthHud {
     };
 
     makeCard('Compute Kernel', 'syshealth-kernel-badge', 'TS FALLBACK');
+    makeCard('3D GPU Backend', 'syshealth-gpu-backend', 'WEBGL2');
     makeCard('Worker Pacing (p50 / p95)', 'syshealth-pacing', '-- / -- ms');
     makeCard('Runtime & JS Heap', 'syshealth-runtime', 'Browser PWA · N/A');
     makeCard('Network Posture', 'syshealth-airgap', 'AIR-GAP LOCKED (0 ext)');
@@ -206,8 +222,16 @@ export class SystemHealthHud {
         ? `${rtReport.p50Ms.toFixed(2)} / ${rtReport.p95Ms.toFixed(2)} ms`
         : '-- / -- ms';
 
+    const gpuBackend: GpuBackendType =
+      input.gpuBackend ??
+      this.getGpuBackend?.() ??
+      (typeof window === 'undefined' ? 'headless' : 'webgl2');
+    const gpuBackendText = formatGpuBackendLabel(gpuBackend);
+
     const snapshot: SystemHealthSnapshot = {
       computeKernel,
+      gpuBackend,
+      gpuBackendText,
       pacingP50Ms: rtReport.p50Ms,
       pacingP95Ms: rtReport.p95Ms,
       pacingText,
@@ -239,6 +263,14 @@ export class SystemHealthHud {
       kernelEl.textContent = snap.computeKernel;
       kernelEl.className =
         snap.computeKernel === 'RUST/WASM'
+          ? 'kpi-badge badge-emerald'
+          : 'kpi-badge badge-neutral';
+    }
+    const gpuEl = doc.getElementById('syshealth-gpu-backend');
+    if (gpuEl) {
+      gpuEl.textContent = snap.gpuBackendText;
+      gpuEl.className =
+        snap.gpuBackend === 'webgpu'
           ? 'kpi-badge badge-emerald'
           : 'kpi-badge badge-neutral';
     }

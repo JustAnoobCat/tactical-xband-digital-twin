@@ -14,6 +14,7 @@ import type { TerrainBoundsTelemetry } from '../../core/terrain';
 
 export type StageViewMode = '2d' | '3d';
 export type TerrainMeshResolution = 'native512' | 'balanced256' | 'fast128';
+export type GpuBackendType = 'webgpu' | 'webgl2' | 'headless';
 
 export interface TerrainMeshDataPayload {
   readonly terrainMode: 'real' | 'synthetic';
@@ -49,6 +50,8 @@ export interface ThreeRendererConfig {
   readonly clearColor?: number;
   /** Clear alpha (default 1.0) */
   readonly clearAlpha?: number;
+  /** Optional callback notified whenever the active GPU backend changes (e.g. WebGL2 -> WebGPU) */
+  readonly onGpuBackendChange?: (backend: GpuBackendType) => void;
 }
 
 export interface ThreeSceneMetrics {
@@ -58,6 +61,7 @@ export interface ThreeSceneMetrics {
   readonly isRunning: boolean;
   readonly isContextLost: boolean;
   readonly viewMode: StageViewMode;
+  readonly gpuBackend?: GpuBackendType;
   readonly terrainResolution?: TerrainMeshResolution;
   readonly terrainVertexCount?: number;
   readonly terrainTriangleCount?: number;

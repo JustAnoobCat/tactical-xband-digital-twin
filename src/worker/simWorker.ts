@@ -57,7 +57,7 @@ import type {
 } from '../shared/workerProtocol';
 import { HillshadeGenerator, type HillshadeResult } from './hillshadeGenerator';
 import { RayMarchCache } from './rayMarchCache';
-import { initWasmPhysics } from '../core/wasmPhysicsBridge';
+import { initWasmPhysics, unpinWasmDem } from '../core/wasmPhysicsBridge';
 import { TelemetrySerializer, normalizeSlotAllocationToFrame, type RunningMetrics, type TelemetrySimulationState } from './telemetrySerializer';
 import { NodeLifecycleManager } from './nodeLifecycleManager';
 import { TerrainMeshGenerator, type TerrainMeshGenerationResult } from './terrainMeshGenerator';
@@ -2502,6 +2502,7 @@ export class SimulationWorkerManager {
 
       case 'UNLOAD_CUSTOM_TERRAIN': {
         if (this.spatialLocked) return locked();
+        unpinWasmDem();
         this.clearRayMarchCache();
         if (this.biomeId === 'alpine_mountain') {
           if (this.builtinAlpineDemBackup) {

@@ -33,6 +33,7 @@ import { EventSourcedFlightRecorder } from '../core/flightRecorder.ts';
 import { TrajectoryEditorState } from '../ui/trajectoryEditorState.ts';
 import { ObstacleEditorState } from '../ui/obstacleEditorState.ts';
 import { ObstacleHistoryManager } from '../ui/terrainAnalysisController.ts';
+import type { ActiveAoRegionShape, RegionShapeType } from '../core/aoShapeGeometry.ts';
 import { LinkProfileViewportState } from '../ui/linkProfileViewport.ts';
 import type { ProfileHoverInfo } from '../ui/linkProfileViewport.ts';
 import { TopViewViewportState } from '../ui/pathProfileTopView.ts';
@@ -63,6 +64,7 @@ import type { SimulationTimelineController } from '../ui/simulationTimelineContr
 import type { SystemHealthHud } from '../ui/systemHealthHud.ts';
 import type { WorldTileLayer } from '../ui/worldTileLayer.ts';
 import type { RadarNodeMarkerLayer } from '../ui/radarNodeMarkerLayer.ts';
+import type { TacticalCompassWidget } from '../ui/tacticalCompassWidget.ts';
 import type { createRadar2dRenderer } from '../ui/controllers/radar2dRenderer.ts';
 import type { OfflineMissionPackKind } from '../core/offlineMissionPackStore.ts';
 import type { OfflinePmtilesSourceInfo } from '../core/offlineWorldBasemap.ts';
@@ -283,6 +285,12 @@ export interface AppState {
   tbAoHoverCell: any;
   tbDraggedAoCorner: any;
   tbAoSwathAnchor: any;
+  tbRegionShape: RegionShapeType;
+  tbActiveRegionShape: ActiveAoRegionShape | null;
+  tbDraggedRegionHandle: string | null;
+  tbRegionMoveOrigin: { x: number; y: number } | null;
+  tbRegionDrawAnchor: { x: number; y: number } | null;
+  tbRegionDrawMoved: boolean;
   tbObstacleHistory: ObstacleHistoryManager;
   tbCadObstacleReport: any;
   tbObsDrawingAnchor: any;
@@ -370,6 +378,11 @@ export interface AppState {
   bridgeHistRfRec: HistoricalFrameRecord | null;
   activeRadarLabelPlacer: any;
   mapLayersPanel: MapLayersPanel | null;
+  tacticalCompassWidget: TacticalCompassWidget | null;
+  radarBearingDeg: number;
+  isRotatingRadar: boolean;
+  rotateStartX: number;
+  rotateStartBearingDeg: number;
   rollingWorkerStepSamples: number[];
   rollingWorkerInterFrameDeltas: number[];
   lastTelemetryArrivalTs: number;
@@ -507,6 +520,10 @@ export interface AppActions {
   renderMapLibreKineticOverlay: (ctx2d: CanvasRenderingContext2D, w: number, h: number, frame: TelemetryFrame) => void;
   drawRadar: () => void;
   radarLinkHit: (sx: number, sy: number, w: number, h: number, radiusPx?: number) => number | null;
+  resetMapNorth: () => void;
+  syncCompassWidget: () => void;
+  getVisibleGeographicBounds: () => { west: number; south: number; east: number; north: number };
+  syncTheaterScenarioCard: () => void;
 
   // terrainToolboxCoordinator
   getTerrainToolboxController: () => ReturnType<typeof createTerrainToolboxController>;
@@ -881,6 +898,12 @@ export function createAppContext(worker: Worker): AppContext {
     tbAoHoverCell: null,
     tbDraggedAoCorner: null,
     tbAoSwathAnchor: null,
+    tbRegionShape: 'circle',
+    tbActiveRegionShape: null,
+    tbDraggedRegionHandle: null,
+    tbRegionMoveOrigin: null,
+    tbRegionDrawAnchor: null,
+    tbRegionDrawMoved: false,
     tbObstacleHistory,
     tbCadObstacleReport: null,
     tbObsDrawingAnchor: null,
@@ -979,6 +1002,11 @@ export function createAppContext(worker: Worker): AppContext {
     bridgeHistRfRec: null,
     activeRadarLabelPlacer: null,
     mapLayersPanel: null,
+    tacticalCompassWidget: null,
+    radarBearingDeg: 0,
+    isRotatingRadar: false,
+    rotateStartX: 0,
+    rotateStartBearingDeg: 0,
     rollingWorkerStepSamples: [4.2, 4.5, 4.8, 5.1, 5.4, 6.0, 7.2, 8.0],
     rollingWorkerInterFrameDeltas: [20.0, 20.1, 19.9, 20.2, 19.8, 20.0, 20.1, 19.9],
     lastTelemetryArrivalTs: 0,

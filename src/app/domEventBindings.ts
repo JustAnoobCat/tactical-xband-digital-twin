@@ -9,6 +9,14 @@ import type { MapLayerId } from '../ui/workbench/mapLayerRegistry.ts';
 import type { BiomeId, PolarizationMode } from '../shared/workerProtocol.ts';
 import { PLAYBACK_SPEED } from '../shared/constants.ts';
 import {
+  clampPlaybackSpeed,
+  formatSpeedDisplayText,
+  formatSpeedInputValue,
+  parseLiveTypedPlaybackSpeed,
+  parseTypedPlaybackSpeed,
+  stepPlaybackSpeed,
+} from '../ui/playbackSpeedHelpers.ts';
+import {
   getAirGapOfflineOnly,
   resolveSectorTheaterTarget,
   setAirGapOfflineOnly,
@@ -44,6 +52,7 @@ import {
   parseTeamSelection,
 } from '../core/nodeRegistry.ts';
 import { shouldDeferSelectMutation } from '../ui/controllers/telemetryDomUpdaters.ts';
+import { createTacticalCompassWidget, normalizeHeadingDeg } from '../ui/tacticalCompassWidget.ts';
 
 const TABS = [
   'tab-overview',
@@ -97,6 +106,33 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
   }
   window.isAirGapOfflineMode = () => getAirGapOfflineOnly();
   window.setAirGapOfflineMode = setAirGapOfflineMode;
+
+  function syncCompassWidget(): void {
+    const is3d = state.stageViewMode === '3d';
+    const dock = $('map-bottom-hud-dock');
+    if (dock) {
+      dock.hidden = is3d;
+    }
+    const widget = state.tacticalCompassWidget;
+    if (!widget) return;
+    widget.setVisible(!is3d);
+    if (is3d) return;
+    const bearingDeg =
+      state.terrainMapMode === 'maplibre' && state.mapLibreInstance && state.mapLibreInitialized
+        ? normalizeHeadingDeg(state.mapLibreInstance.getBearing())
+        : normalizeHeadingDeg(state.radarBearingDeg);
+    widget.setBearing(bearingDeg);
+  }
+
+  function resetMapNorth(): void {
+    state.radarBearingDeg = 0;
+    if (state.terrainMapMode === 'maplibre' && state.mapLibreInstance && state.mapLibreInitialized) {
+      state.mapLibreInstance.easeTo({ bearing: 0, pitch: 0, duration: 280 });
+    }
+    syncCompassWidget();
+    actions.markRadarDirty();
+    actions.drawRadar();
+  }
 
   (window as any).resolveBundledDemUrl = () => resolveBundledAssetUrl('terrain/real_ladakh_dem.bin');
 
@@ -344,6 +380,7 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
   function syncFloatingOverlayLayout() {
     const container = $('radar-container');
     const inspector = $('map-node-details');
+    const compass = $('tactical-compass-widget');
     const legend = document.querySelector('.map-legend') as HTMLElement | null;
     const legendBtn = $('btn-legend-toggle');
     if (!container) return;
@@ -367,6 +404,20 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
       : 0;
     let clearanceTop = legendVisible ? legendBottom + 8 : 10;
 
+    // Account for top-right scientific compass rose widget so right-anchored overlays
+    // (#map-node-details, #map-layers-popover) NEVER collide with the compass.
+    const compassVisible = Boolean(
+      compass && !compass.hidden && getComputedStyle(compass).display !== 'none'
+    );
+    const compassRect = compassVisible ? compass!.getBoundingClientRect() : null;
+    const measuredCompassBottom =
+      compassRect && compassRect.height > 0
+        ? Math.max(0, Math.ceil(compassRect.bottom - containerRect.top)) + 10
+        : compassVisible
+          ? 136
+          : 10;
+    const rightTopClearance = Math.max(clearanceTop, measuredCompassBottom);
+
     const inspectorVisible = Boolean(
       inspector &&
         !inspector.classList.contains('is-empty') &&
@@ -375,7 +426,7 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
     );
 
     if (layersOpen && anchor === 'top-right' && inspectorVisible) {
-      const testAvail = ch - clearanceTop - 56;
+      const testAvail = ch - rightTopClearance - 58;
       if (
         !legend?.classList.contains('is-user-expanded') &&
         (cw < 360 || ch < 320 || testAvail * 0.44 < 120 || testAvail * 0.5 < 120)
@@ -392,23 +443,28 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
       }
     }
 
+    const effectiveRightTop = Math.max(clearanceTop, measuredCompassBottom);
     container.style.setProperty('--legend-bottom-clearance', `${clearanceTop}px`);
+    container.style.setProperty('--right-top-clearance', `${effectiveRightTop}px`);
 
-    let layersMaxH = Math.max(120, Math.min(460, ch - clearanceTop - 56));
-    let layersTopClearance = clearanceTop;
+    const bottomDockClearance = 58;
+    let layersMaxH = Math.max(120, Math.min(440, ch - effectiveRightTop - bottomDockClearance));
+    let layersTopClearance = effectiveRightTop;
 
     if (inspector) {
       inspector.setAttribute('data-inspector-anchor', anchor);
-      let maxInspH;
+      let maxInspH: number;
       if (layersOpen && anchor === 'top-right' && inspectorVisible) {
-        const availableH = Math.max(240, ch - clearanceTop - 56);
-        maxInspH = Math.max(120, Math.floor(availableH * 0.44));
-        layersMaxH = Math.max(120, Math.floor(availableH * 0.5));
+        const availableH = Math.max(200, ch - effectiveRightTop - bottomDockClearance);
+        maxInspH = Math.max(112, Math.floor(availableH * 0.44));
+        layersMaxH = Math.max(112, Math.floor(availableH * 0.5));
+      } else if (anchor === 'top-right') {
+        maxInspH = Math.max(112, Math.min(200, Math.floor((ch - effectiveRightTop - bottomDockClearance) * 0.48)));
+      } else if (anchor === 'offset-left') {
+        maxInspH = Math.max(140, Math.min(340, ch - clearanceTop - 28));
       } else {
-        maxInspH =
-          anchor === 'top-right'
-            ? Math.max(120, Math.min(200, Math.floor((ch - 64 - clearanceTop) * 0.45)))
-            : Math.max(140, Math.min(360, ch - 48 - clearanceTop));
+        // bottom-right: sit cleanly below the top-right compass widget & above bottom HUD dock
+        maxInspH = Math.max(120, Math.min(440, ch - effectiveRightTop - bottomDockClearance));
       }
       inspector.style.setProperty('--inspector-max-height', `${maxInspH}px`);
     }
@@ -416,7 +472,7 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
     if (layersOpen && anchor === 'top-right' && inspectorVisible && inspector) {
       const inspRect = inspector.getBoundingClientRect();
       layersTopClearance = Math.max(
-        clearanceTop,
+        effectiveRightTop,
         Math.ceil(inspRect.bottom - containerRect.top + 8)
       );
     }
@@ -830,6 +886,7 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
       viewshedEnabled: state.viewshedHeatmapEnabled,
     });
     state.radarNeedsRender = true;
+    actions.drawRadar();
   };
 
   (window as any).recomputeRelayAdvisor = function () {
@@ -868,11 +925,10 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
     actions.markUiDirtyAndWake();
   };
 
-  const formatPlaybackSpeed = (value: number) =>
-    `${value % 1 === 0 ? value.toFixed(1) : value}×`;
+  const formatPlaybackSpeed = (value: number) => formatSpeedDisplayText(value);
   const formatPresetLabel = (value: number) => `${value % 1 === 0 ? value.toFixed(0) : value}×`;
 
-  (window as any).setSpeed = function (spd: any) {
+  (window as any).setSpeed = function (spd: any, opts?: { forceSyncInput?: boolean }) {
     if (historyController.isInspecting) {
       historyController.exitHistorical();
       actions.syncLiveUIState();
@@ -882,9 +938,8 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
       actions.syncSchedulerLiveUIState();
     }
 
-    let num = typeof spd === 'number' ? spd : parseFloat(spd);
-    if (!Number.isFinite(num)) num = PLAYBACK_SPEED.defaultValue;
-    num = Math.max(PLAYBACK_SPEED.min, Math.min(PLAYBACK_SPEED.max, Math.round(num * 100) / 100));
+    const rawNum = typeof spd === 'number' ? spd : parseFloat(spd);
+    const num = clampPlaybackSpeed(rawNum);
 
     state.currentSimSpeed = num;
 
@@ -894,8 +949,12 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
     }
 
     const input = $<HTMLInputElement>('sim-speed-input');
-    if (input && Math.abs(parseFloat(input.value) - num) > 0.001) {
-      input.value = num % 1 === 0 ? num.toFixed(1) : String(num);
+    const isInputFocused = Boolean(input && document.activeElement === input);
+    if (input && (opts?.forceSyncInput || !isInputFocused)) {
+      const formatted = formatSpeedInputValue(num);
+      if (input.value !== formatted) {
+        input.value = formatted;
+      }
     }
 
     const readout = $('sim-speed-readout');
@@ -912,14 +971,24 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
   (window as any).onSpeedSliderInput = function (val: string) {
     const num = parseFloat(val);
     if (Number.isFinite(num)) {
-      (window as any).setSpeed(num);
+      (window as any).setSpeed(num, { forceSyncInput: true });
     }
   };
 
-  (window as any).onSpeedNumInput = function (val: string) {
-    const num = parseFloat(val);
-    if (Number.isFinite(num)) {
-      (window as any).setSpeed(num);
+  (window as any).onSpeedNumInput = function (val: string, commit = false) {
+    const input = $<HTMLInputElement>('sim-speed-input');
+    if (commit) {
+      const parsed = parseTypedPlaybackSpeed(val);
+      if (parsed !== null) {
+        (window as any).setSpeed(parsed, { forceSyncInput: true });
+      } else if (input) {
+        input.value = formatSpeedInputValue(state.currentSimSpeed || PLAYBACK_SPEED.defaultValue);
+      }
+      return;
+    }
+    const liveParsed = parseLiveTypedPlaybackSpeed(val);
+    if (liveParsed !== null) {
+      (window as any).setSpeed(liveParsed);
     }
   };
 
@@ -1360,6 +1429,7 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
 
     (window as any).syncDemQuickPresetButtons?.(sectorVal);
     actions.updateTerrainHudBadge?.();
+    actions.syncTheaterScenarioCard?.();
     actions.syncZoomHudReadout?.();
     actions.drawRadar();
     actions.markRadarDirty();
@@ -1412,6 +1482,7 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
       }
     }
     telemetryUpdaters.updateBiomePhysicsUI(msg);
+    actions.syncTheaterScenarioCard?.();
   }
   window.updateBiomePhysicsUI = updateBiomePhysicsUI;
 
@@ -1724,10 +1795,24 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
       aglInput.title = state.spatialLocked ? 'Unlock scenario to modify antenna AGL' : '';
     }
 
+    const modalColorInput = $<HTMLInputElement>('node-modal-color');
+    const resolvedColor =
+      typeof node.color_hex === 'string' && /^#[0-9a-fA-F]{6}$/.test(node.color_hex)
+        ? node.color_hex.toLowerCase()
+        : String(node.node_role || node.node_type || '').toLowerCase() === 'mcp'
+          ? '#f59e0b'
+          : '#38bdf8';
+    if (modalColorInput) {
+      modalColorInput.value = resolvedColor;
+    }
+    document.querySelectorAll<HTMLButtonElement>('[data-modal-color-swatch]').forEach(btn => {
+      btn.classList.toggle('is-active', (btn.dataset.modalColorSwatch || '').toLowerCase() === resolvedColor);
+    });
+
     const fb = $('node-modal-feedback');
     if (fb) {
       fb.textContent = state.spatialLocked
-        ? 'Scenario Locked: Rename, Role, Team & TX Power allowed; AGL locked.'
+        ? 'Scenario Locked: Rename, Role, Team, TX Power & Color allowed; AGL locked.'
         : '';
       fb.classList.remove('is-error');
     }
@@ -1945,6 +2030,9 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
           }
         }
 
+        const modalColorVal = $<HTMLInputElement>('node-modal-color')?.value?.trim() || '';
+        const validColorHex = /^#[0-9a-fA-F]{6}$/.test(modalColorVal) ? modalColorVal.toLowerCase() : undefined;
+
         actions.sendCommand({
           type: 'NODE_UPDATE',
           node_id: nid,
@@ -1954,6 +2042,7 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
           team_name: teamName,
           tx_power_dbm: txPowerDbm,
           ...(includeAgl ? { agl_m: aglM } : {}),
+          ...(validColorHex ? { color_hex: validColorHex } : {}),
         });
 
         // Optimistic immediate UI projection so labels/tables/selectors reflect update cleanly
@@ -1976,15 +2065,52 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
           targetNode.team_name = teamName;
           targetNode.tx_power_dbm = txPowerDbm;
           if (includeAgl) targetNode.agl_m = aglM;
+          if (validColorHex) targetNode.color_hex = validColorHex;
+        }
+        if (validColorHex && nid === state.selectedNodeId) {
+          const quickPicker = $<HTMLInputElement>('map-node-color-input');
+          if (quickPicker) quickPicker.value = validColorHex;
+          $('map-node-details')
+            ?.querySelectorAll<HTMLButtonElement>('[data-node-color-swatch]')
+            .forEach(btn => {
+              btn.classList.toggle('is-active', (btn.dataset.nodeColorSwatch || '').toLowerCase() === validColorHex);
+            });
         }
         if (state.latestTelemetry) {
           actions.updateDashboardDOM(state.latestTelemetry, true);
           actions.renderSelectedNodeDetails();
+          if (state.terrainMapMode === 'maplibre') actions.updateMapLibreOverlay();
           actions.drawRadar();
         }
         closeNodeEditModal();
       };
     }
+
+    const syncModalColorSwatches = (hex: string) => {
+      const normalized = hex.toLowerCase();
+      document.querySelectorAll<HTMLButtonElement>('[data-modal-color-swatch]').forEach(btn => {
+        btn.classList.toggle('is-active', (btn.dataset.modalColorSwatch || '').toLowerCase() === normalized);
+      });
+    };
+    const modalColorInputEl = $<HTMLInputElement>('node-modal-color');
+    modalColorInputEl?.addEventListener('input', () => {
+      syncModalColorSwatches(modalColorInputEl.value);
+    });
+    document.querySelectorAll<HTMLButtonElement>('[data-modal-color-swatch]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const hex = btn.dataset.modalColorSwatch;
+        if (!hex || !modalColorInputEl) return;
+        modalColorInputEl.value = hex;
+        syncModalColorSwatches(hex);
+      });
+    });
+    $('node-modal-color-reset')?.addEventListener('click', () => {
+      if (!modalColorInputEl) return;
+      const roleVal = $<HTMLSelectElement>('node-modal-role')?.value || 'soldier';
+      const defaultHex = roleVal === 'mcp' ? '#f59e0b' : '#38bdf8';
+      modalColorInputEl.value = defaultHex;
+      syncModalColorSwatches(defaultHex);
+    });
 
     const fleetFilter = $<HTMLSelectElement>('ops-fleet-team-filter');
     fleetFilter?.addEventListener('change', () => {
@@ -2550,22 +2676,6 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
         welcome.scrollIntoView({ block: 'nearest' });
       }
     });
-    const ex = $('btn-expert');
-    ex?.addEventListener('click', () => {
-      const on = !ex.classList.contains('active');
-      ex.classList.toggle('active', on);
-      ex.setAttribute('aria-pressed', String(on));
-      document.querySelectorAll('details[data-adv]').forEach((d: any) => (d.open = on));
-    });
-    document.querySelectorAll('details[data-adv]').forEach((d) => {
-      d.addEventListener('toggle', () => {
-        const all = document.querySelectorAll('details[data-adv]');
-        const open = document.querySelectorAll('details[data-adv][open]');
-        const allOpen = all.length > 0 && all.length === open.length;
-        ex?.classList.toggle('active', allOpen);
-        ex?.setAttribute('aria-pressed', String(allOpen));
-      });
-    });
 
     document.querySelectorAll('.health-chip').forEach((chip) => {
       const jumpToTerminals = () => {
@@ -2695,16 +2805,66 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
       state.simTimelineController?.jumpToLive();
     });
 
+    const applyNodeColorUpdate = (nid: number, rawHex: string) => {
+      const hex = rawHex.trim().toLowerCase();
+      if (!Number.isInteger(nid) || nid < 0 || !/^#[0-9a-f]{6}$/.test(hex)) return;
+      if (state.simTimelineController?.isHistoricalInspecting) return;
+      actions.sendCommand({
+        type: 'NODE_UPDATE',
+        node_id: nid,
+        color_hex: hex,
+      });
+      state.lastOpsFleetSignature = '';
+      const liveNodes = state.latestTelemetry?.nodes_telemetry as any[] | undefined;
+      const targetNode = liveNodes?.find((n: any) => n.node_id === nid);
+      if (targetNode) {
+        targetNode.color_hex = hex;
+      }
+      const colorInp = $<HTMLInputElement>('map-node-color-input');
+      if (colorInp && colorInp.value.toLowerCase() !== hex) {
+        colorInp.value = hex;
+      }
+      $('map-node-details')
+        ?.querySelectorAll<HTMLButtonElement>('[data-node-color-swatch]')
+        .forEach(btn => {
+          btn.classList.toggle('is-active', (btn.dataset.nodeColorSwatch || '').toLowerCase() === hex);
+        });
+      if (state.latestTelemetry) {
+        actions.updateDashboardDOM(state.latestTelemetry, true);
+        if (state.terrainMapMode === 'maplibre') actions.updateMapLibreOverlay();
+        actions.drawRadar();
+      }
+    };
+
+    const quickColorInput = $<HTMLInputElement>('map-node-color-input');
+    quickColorInput?.addEventListener('input', () => {
+      if (state.inspectingAcn || state.selectedNodeId < 0) return;
+      applyNodeColorUpdate(state.selectedNodeId, quickColorInput.value);
+    });
+    quickColorInput?.addEventListener('change', () => {
+      if (state.inspectingAcn || state.selectedNodeId < 0) return;
+      applyNodeColorUpdate(state.selectedNodeId, quickColorInput.value);
+    });
+
     $('map-node-details')?.addEventListener('click', (event: any) => {
-      const rfToggle = event.target?.closest?.('[data-rf-toggle]')?.dataset.rfToggle;
-      if (rfToggle === 'los') {
-        mapLayerRegistry.toggleLayer('rf.losAnalysis');
+      const colorSwatch = event.target?.closest?.('[data-node-color-swatch]')?.dataset.nodeColorSwatch;
+      if (colorSwatch) {
+        if (!state.inspectingAcn && state.selectedNodeId >= 0) {
+          applyNodeColorUpdate(state.selectedNodeId, colorSwatch);
+        }
         return;
       }
-      if (rfToggle === 'fresnel') {
-        mapLayerRegistry.toggleLayer('rf.fresnelZone');
+      const rfToggle = event.target?.closest?.('[data-rf-toggle]')?.dataset.rfToggle;
+      if (rfToggle === 'los' || rfToggle === 'fresnel') {
+        const layerId = rfToggle === 'los' ? 'rf.losAnalysis' : 'rf.fresnelZone';
+        mapLayerRegistry.toggleLayer(layerId);
+        const nowEnabled = mapLayerRegistry.isLayerVisible(layerId);
         const activeTabId = document.querySelector('.tab-content.active')?.id || 'tab-overview';
         actions.syncTelemetrySubscriptionProfile(activeTabId);
+        if (nowEnabled && !state.inspectingAcn && state.selectedNodeId >= 0) {
+          actions.sendCommand({ type: 'SELECT_NODE', node_id: state.selectedNodeId });
+        }
+        applyMapLayersToAllRenderers();
         return;
       }
       const action = event.target?.closest?.('[data-map-action]')?.dataset.mapAction;
@@ -3063,13 +3223,16 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
 
   function initPlaybackSpeedControls() {
     const slider = $<HTMLInputElement>('sim-speed-slider');
+    if (slider) {
+      slider.min = String(PLAYBACK_SPEED.min);
+      slider.max = String(PLAYBACK_SPEED.max);
+      slider.step = String(PLAYBACK_SPEED.step);
+      slider.value = String(PLAYBACK_SPEED.defaultValue);
+    }
+
     const input = $<HTMLInputElement>('sim-speed-input');
-    for (const el of [slider, input]) {
-      if (!el) continue;
-      el.min = String(PLAYBACK_SPEED.min);
-      el.max = String(PLAYBACK_SPEED.max);
-      el.step = String(PLAYBACK_SPEED.step);
-      el.value = String(PLAYBACK_SPEED.defaultValue);
+    if (input) {
+      input.value = formatSpeedInputValue(PLAYBACK_SPEED.defaultValue);
     }
 
     const readout = $('sim-speed-readout');
@@ -3085,7 +3248,7 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
       btn.dataset.speed = String(preset);
       btn.textContent = formatPresetLabel(preset);
       btn.title = preset === 1 ? '1× speed (real-time)' : `${preset}× speed`;
-      btn.addEventListener('click', () => (window as any).setSpeed(preset));
+      btn.addEventListener('click', () => (window as any).setSpeed(preset, { forceSyncInput: true }));
       presets.appendChild(btn);
     }
   }
@@ -3101,12 +3264,59 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
     byId('sim-speed-slider')?.addEventListener('input', (e: any) =>
       (window as any).onSpeedSliderInput?.(e.currentTarget.value)
     );
-    const speedInput = byId('sim-speed-input');
-    speedInput?.addEventListener('change', (e: any) =>
-      (window as any).onSpeedNumInput?.(e.currentTarget.value)
-    );
-    speedInput?.addEventListener('input', (e: any) =>
-      (window as any).onSpeedNumInput?.(e.currentTarget.value)
+    const speedInput = byId('sim-speed-input') as HTMLInputElement | null;
+    if (speedInput) {
+      speedInput.addEventListener('focus', () => {
+        speedInput.select();
+      });
+      speedInput.addEventListener('input', (e: Event) =>
+        (window as any).onSpeedNumInput?.((e.currentTarget as HTMLInputElement).value, false)
+      );
+      speedInput.addEventListener('change', (e: Event) =>
+        (window as any).onSpeedNumInput?.((e.currentTarget as HTMLInputElement).value, true)
+      );
+      speedInput.addEventListener('blur', (e: FocusEvent) =>
+        (window as any).onSpeedNumInput?.((e.currentTarget as HTMLInputElement).value, true)
+      );
+      speedInput.addEventListener('keydown', (e: KeyboardEvent) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          (window as any).onSpeedNumInput?.(speedInput.value, true);
+          speedInput.blur();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          speedInput.value = formatSpeedInputValue(
+            state.currentSimSpeed || PLAYBACK_SPEED.defaultValue
+          );
+          speedInput.blur();
+        } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          e.preventDefault();
+          const dir: 1 | -1 = e.key === 'ArrowUp' ? 1 : -1;
+          const next = stepPlaybackSpeed(
+            state.currentSimSpeed || PLAYBACK_SPEED.defaultValue,
+            dir,
+            e.shiftKey
+          );
+          (window as any).setSpeed(next, { forceSyncInput: true });
+          speedInput.select();
+        }
+      });
+    }
+    const speedBox = document.querySelector<HTMLElement>('.sim-speed-box');
+    speedBox?.addEventListener(
+      'wheel',
+      (e: WheelEvent) => {
+        if (Math.abs(e.deltaY) < 1) return;
+        e.preventDefault();
+        const dir: 1 | -1 = e.deltaY < 0 ? 1 : -1;
+        const next = stepPlaybackSpeed(
+          state.currentSimSpeed || PLAYBACK_SPEED.defaultValue,
+          dir,
+          e.shiftKey
+        );
+        (window as any).setSpeed(next, { forceSyncInput: true });
+      },
+      { passive: false }
     );
 
     document.querySelectorAll('.nav-tab[aria-controls]').forEach((btn) => {
@@ -3648,6 +3858,8 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
     syncNodeDropdowns,
     resizeCanvases,
     scheduleResizeCanvases,
+    syncCompassWidget,
+    resetMapNorth,
     setAirGapOfflineMode,
   });
 
@@ -3756,9 +3968,11 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
 
   function finalizeDomSetup() {
     const radarContainer = $('radar-container');
+    const layersBtnHost = $('map-hud-right-cluster');
     state.mapLayersPanel = radarContainer
       ? new MapLayersPanel({
           container: radarContainer,
+          buttonContainer: layersBtnHost ?? radarContainer,
           registry: mapLayerRegistry,
           onChanged: applyMapLayersToAllRenderers,
           onOpenChange: (open: boolean) => {
@@ -3767,6 +3981,13 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
           },
         })
       : null;
+    if (radarContainer && !state.tacticalCompassWidget) {
+      state.tacticalCompassWidget = createTacticalCompassWidget({
+        container: radarContainer,
+        onResetNorth: resetMapNorth,
+        onCenterAcn: () => (window as any).centerMapOnACN?.(),
+      });
+    }
     syncMapLegendVisibility();
     syncRfQuickToggleButtons();
 
@@ -3780,6 +4001,8 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
     initNodeInventoryToolbar();
     syncTabWithLocationHash();
     bindExtractedDomListeners();
+    actions.syncTheaterScenarioCard?.();
+    syncCompassWidget();
     actions.syncZoomHudReadout?.();
   }
 

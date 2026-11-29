@@ -11,7 +11,7 @@
     <div class="docs-standalone-brand">
       <span class="brand-band">STRATOS</span>
       <span class="brand-freq">8.0 GHz</span>
-      <span class="docs-standalone-title">Research &amp; Mathematical Reference (v5.3.0 · Offline)</span>
+      <span class="docs-standalone-title">Research &amp; Mathematical Reference (v5.5.0 · Offline)</span>
     </div>
     <div class="docs-standalone-toolbar">
       <label class="sr-only" for="docs-filter-input">Filter documentation sections</label>
@@ -36,7 +36,7 @@
         <a class="docs-toc-link" href="#doc-tdma">7. 3-Way TDMA &amp; Tactical Teams</a>
         <a class="docs-toc-link" href="#doc-qos">8. 3GPP 5QI, Modulation Lock &amp; EW Registry</a>
         <a class="docs-toc-link" href="#doc-appendix">9. Mathematical Appendix (A-1..A-28)</a>
-        <a class="docs-toc-link" href="#doc-benchmark">10. v5.3.0 Benchmark Methodology</a>
+        <a class="docs-toc-link" href="#doc-benchmark">10. v5.5.0 Benchmark Methodology</a>
         <a class="docs-toc-link" href="#doc-standards">11. Technical Standards Register</a>
         <a class="docs-toc-link" href="#doc-verification">12. Verification &amp; Boundaries</a>
       </nav>
@@ -44,7 +44,7 @@
 
     <main class="docs-main">
       <header class="research-header">
-        <p class="research-kicker">TECHNICAL REFERENCE · TACTICAL X-BAND · TYPESCRIPT + RUST/WASM ENGINE (v5.3.0)</p>
+        <p class="research-kicker">TECHNICAL REFERENCE · TACTICAL X-BAND · TYPESCRIPT + RUST/WASM ENGINE (v5.5.0)</p>
         <h1>X-Band Air-to-Ground Network Digital Twin</h1>
         <p class="research-subtitle">Detached Offline Reference: ITU-R First-Principles Propagation Physics, 4-Sector Array, 3GPP 5QI Strict Queues, 3-Way TDMA Ablation, Tactical Teams, In-App Offline Tiles, and 71.7 KB Rust/WASM Kernel</p>
         <div class="research-meta">
@@ -71,7 +71,9 @@
           <thead><tr><th>Layer / Module</th><th>Responsibility</th><th>Authoritative Implementation</th></tr></thead>
           <tbody>
             <tr><td><code>src/worker/simWorker.ts</code></td><td>50 Hz (&Delta;t = 20 ms) authoritative discrete-event simulation loop owning positions, velocities, queues, and TDMA slots.</td><td><code>SimulationWorkerManager</code></td></tr>
-            <tr><td><code>crates/xband-physics</code></td><td>71.7 KB SIMD-friendly Rust/WASM compute kernel accelerating DEM bilinear ray-marching, ITU-R P.526 diffraction, hypsometric hillshade, and 360&deg; polar RF viewsheds.</td><td><code>xband_physics_bg.wasm</code></td></tr>
+            <tr><td><code>crates/xband-physics</code></td><td>SIMD-friendly Rust/WASM compute kernel with pinned DEM linear memory (zero per-call DEM copies), DEM bilinear ray-marching, ITU-R P.526 diffraction, hypsometric hillshade, 360&deg; polar RF viewsheds, and 8-connected Tobler A* walkable terrain pathfinding.</td><td><code>xband_physics_bg.wasm</code></td></tr>
+            <tr><td><code>src/core/queues.ts</code></td><td>O(1) power-of-2 circular ring-buffer deque (<code>PacketRingQueue</code>) backing strict-priority 3GPP 5QI queues with zero array shifting.</td><td><code>StrictPriority5qiQueue</code></td></tr>
+            <tr><td><code>src/ui/three/sceneManager.ts</code></td><td>WebGPU-first Three.js renderer with automatic WebGL2 fallback and <code>THREE.InstancedMesh</code> single-draw-call batching for up to 128 ground nodes.</td><td><code>ThreeSceneManager</code></td></tr>
             <tr><td><code>src/core/antennaArray.ts</code></td><td>Body-fixed 4-sector quadrant array (0&deg;, 90&deg;, 180&deg;, 270&deg;), ITU-R F.1336 roll-off, 1.5 dB hysteresis, centripetal bank coupling.</td><td><code>QuadSectorAntennaEngine</code></td></tr>
             <tr><td><code>src/core/terrain.ts</code></td><td>4/3 Earth curvature (ITU-R P.834), ITU-R P.526-15 &sect;4.5.1 Bullington diffraction, &sect;4.2 crest curvature cylinder loss, smooth C<sup>0</sup> grazing curvature, stepped ray marching.</td><td><code>TerrainEngine</code></td></tr>
             <tr><td><code>src/core/linkBudget.ts</code></td><td>FSPL, frequency-parameterized P.676 absorption, P.838 rain with 4,800 m Ladakh isotherm, 1,500 m Goldhirsh dust ceiling, oblique P.833 foliage, corrected P.618 T<sub>sys</sub> with 2.73 K cosmic floor.</td><td><code>LinkBudgetEngine</code></td></tr>
@@ -145,7 +147,7 @@
       </section>
 
       <section class="report-section" id="doc-benchmark">
-        <h3>10. v5.3.0 Benchmark Methodology &amp; Statistical Evaluation</h3>
+        <h3>10. v5.5.0 Benchmark Methodology &amp; Statistical Evaluation</h3>
         <p>Paired ablation comparisons evaluate <code>Legacy_Static_TDMA</code>, <code>Reactive_M_LWDF</code>, and <code>Predictive_Tac_TAD</code> across identical seeds, terrain models, trajectories, and traffic profiles. Primary endpoints track delivered goodput, outage waste, delay drops vs. overflow drops by 5QI class, and worker 50 Hz step latency (p50/p95 well under the 20 ms deadline).</p>
         <p>Correlated frames within one run are never treated as independent replicates; paired scenario/seed differences form the unit of statistical inference using paired t-intervals or Wilcoxon signed-rank / bootstrap intervals.</p>
       </section>

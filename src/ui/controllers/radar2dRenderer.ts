@@ -41,6 +41,7 @@ import {
 import { obstacleContainsPoint } from '../../core/obstacles';
 import { escapeHtml } from '../domSafety';
 import type { WorldTileLayer } from '../worldTileLayer';
+import { resolveAcnHeadingDeg } from '../tacticalCompassWidget';
 import {
   formatRadarNodeTag,
   resolveRadarNodeMarkerStatus,
@@ -54,6 +55,8 @@ import {
   renderQgisAoSwathOverlay,
   renderRfFieldProbeOverlay,
 } from '../toolboxPrecisionSuite';
+import { computeRfOverlayGeometry, renderRadarRfOverlay } from '../workbench/mapRfOverlay';
+import { extractScheduledLinkPackets, renderScheduledPackets2d } from '../schedulerPacketAnimator';
 
 // ============================================================================
 // Types & Interfaces
@@ -65,6 +68,7 @@ export interface RadarViewport {
   readonly rangeM: number;
   readonly panOffsetX_m?: number;
   readonly panOffsetY_m?: number;
+  readonly bearingDeg?: number;
 }
 
 export interface RadarPoint2D {
@@ -92,6 +96,9 @@ export interface Radar2dRendererDeps {
   readonly ctx: CanvasRenderingContext2D;
   readonly getRangeM: () => number;
   readonly getPanOffset: () => { xM: number; yM: number };
+  readonly getBearingDeg?: () => number;
+  readonly getMapBearingDeg?: () => number;
+  readonly getViewshedHeatmapEnabled?: () => boolean;
   readonly getStageViewMode: () => string;
   readonly getTerrainMapMode: () => string;
   readonly getTerrainMode?: () => string;
@@ -473,7 +480,8 @@ export function getRadarGeometry(w: number, h: number, rangeM: number): {
 }
 
 /**
- * Projects local ENU coordinates (meters) to radar canvas screen pixels.
+ * Projects local ENU coordinates (meters) to radar canvas screen pixels,
+ * supporting clockwise map camera bearing rotation (`bearingDeg`, matching MapLibre).
  */
 export function worldEnuToRadarCanvas(
   xM: number,
@@ -483,14 +491,29 @@ export function worldEnuToRadarCanvas(
   const g = getRadarGeometry(viewport.width, viewport.height, viewport.rangeM);
   const panX = viewport.panOffsetX_m ?? 0;
   const panY = viewport.panOffsetY_m ?? 0;
+  const dx = xM - panX;
+  const dy = yM - panY;
+  const bearingDeg = viewport.bearingDeg ?? 0;
+  if (!Number.isFinite(bearingDeg) || Math.abs(bearingDeg) < 1e-9) {
+    return {
+      x: g.centerX + dx * g.scale,
+      y: g.centerY - dy * g.scale,
+    };
+  }
+  const rad = (bearingDeg * Math.PI) / 180;
+  const cosB = Math.cos(rad);
+  const sinB = Math.sin(rad);
+  const rx = dx * cosB - dy * sinB;
+  const ry = dx * sinB + dy * cosB;
   return {
-    x: g.centerX + (xM - panX) * g.scale,
-    y: g.centerY - (yM - panY) * g.scale,
+    x: g.centerX + rx * g.scale,
+    y: g.centerY - ry * g.scale,
   };
 }
 
 /**
- * Un-projects radar canvas screen pixels to local ENU coordinates (meters).
+ * Un-projects radar canvas screen pixels to local ENU coordinates (meters),
+ * exact inverse of `worldEnuToRadarCanvas` for any `bearingDeg`.
  */
 export function radarCanvasToWorldEnu(
   canvasX: number,
@@ -500,10 +523,86 @@ export function radarCanvasToWorldEnu(
   const g = getRadarGeometry(viewport.width, viewport.height, viewport.rangeM);
   const panX = viewport.panOffsetX_m ?? 0;
   const panY = viewport.panOffsetY_m ?? 0;
+  const rx = (canvasX - g.centerX) / g.scale;
+  const ry = (g.centerY - canvasY) / g.scale;
+  const bearingDeg = viewport.bearingDeg ?? 0;
+  if (!Number.isFinite(bearingDeg) || Math.abs(bearingDeg) < 1e-9) {
+    return {
+      xM: rx + panX,
+      yM: ry + panY,
+    };
+  }
+  const rad = (bearingDeg * Math.PI) / 180;
+  const cosB = Math.cos(rad);
+  const sinB = Math.sin(rad);
+  const dx = rx * cosB + ry * sinB;
+  const dy = -rx * sinB + ry * cosB;
   return {
-    xM: (canvasX - g.centerX) / g.scale + panX,
-    yM: (g.centerY - canvasY) / g.scale + panY,
+    xM: panX + dx,
+    yM: panY + dy,
   };
+}
+
+const VIEWSHED_NUM_AZIMUTHS = 36;
+const VIEWSHED_NUM_RANGES = 16;
+const VIEWSHED_R_MIN_M = 1500;
+const VIEWSHED_R_STEP_M = 1500;
+
+function sinrDbToHeatmapFill(sinrDb: number): string {
+  if (!Number.isFinite(sinrDb) || sinrDb < -1.5) return 'rgba(224, 83, 71, 0.34)';
+  if (sinrDb < 4.0) return 'rgba(217, 119, 54, 0.34)';
+  if (sinrDb < 10.0) return 'rgba(233, 196, 106, 0.34)';
+  if (sinrDb < 16.0) return 'rgba(56, 189, 248, 0.34)';
+  return 'rgba(82, 183, 136, 0.36)';
+}
+
+/**
+ * Renders the live 36×16 polar X-Band SINR viewshed grid around the ACN in
+ * BOTH 2D Radar and Geo (MapLibre) modes using a unified ENU projection seam.
+ */
+function drawPolarSinrViewshedOverlay(
+  ctx: CanvasRenderingContext2D,
+  grid: ArrayLike<number> | null | undefined,
+  acnX: number,
+  acnY: number,
+  project: (xM: number, yM: number) => RadarPoint2D
+): void {
+  if (!grid || grid.length < VIEWSHED_NUM_AZIMUTHS * VIEWSHED_NUM_RANGES) return;
+  if (!Number.isFinite(acnX) || !Number.isFinite(acnY)) return;
+
+  ctx.save();
+  const azStepDeg = 360 / VIEWSHED_NUM_AZIMUTHS;
+  for (let a = 0; a < VIEWSHED_NUM_AZIMUTHS; a++) {
+    const az0Rad = ((a * azStepDeg - azStepDeg * 0.5) * Math.PI) / 180;
+    const az1Rad = ((a * azStepDeg + azStepDeg * 0.5) * Math.PI) / 180;
+    const sin0 = Math.sin(az0Rad);
+    const cos0 = Math.cos(az0Rad);
+    const sin1 = Math.sin(az1Rad);
+    const cos1 = Math.cos(az1Rad);
+
+    for (let r = 0; r < VIEWSHED_NUM_RANGES; r++) {
+      const sinrDb = grid[a * VIEWSHED_NUM_RANGES + r];
+      if (!Number.isFinite(sinrDb) || sinrDb <= -95) continue;
+
+      const rInner = r === 0 ? 0 : VIEWSHED_R_MIN_M + (r - 1) * VIEWSHED_R_STEP_M;
+      const rOuter = VIEWSHED_R_MIN_M + r * VIEWSHED_R_STEP_M;
+
+      const p00 = project(acnX + rInner * sin0, acnY + rInner * cos0);
+      const p10 = project(acnX + rOuter * sin0, acnY + rOuter * cos0);
+      const p11 = project(acnX + rOuter * sin1, acnY + rOuter * cos1);
+      const p01 = project(acnX + rInner * sin1, acnY + rInner * cos1);
+
+      ctx.fillStyle = sinrDbToHeatmapFill(sinrDb);
+      ctx.beginPath();
+      ctx.moveTo(p00.x, p00.y);
+      ctx.lineTo(p10.x, p10.y);
+      ctx.lineTo(p11.x, p11.y);
+      ctx.lineTo(p01.x, p01.y);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+  ctx.restore();
 }
 
 // ============================================================================
@@ -898,12 +997,14 @@ export function createRadar2dRenderer(deps: Radar2dRendererDeps) {
 
   const getViewport = (w: number, h: number): RadarViewport => {
     const pan = deps.getPanOffset();
+    const rawBearing = deps.getBearingDeg?.() ?? 0;
     return {
       width: w,
       height: h,
       rangeM: deps.getRangeM(),
       panOffsetX_m: pan.xM,
       panOffsetY_m: pan.yM,
+      bearingDeg: Number.isFinite(rawBearing) ? rawBearing : 0,
     };
   };
 
@@ -937,13 +1038,109 @@ export function createRadar2dRenderer(deps: Radar2dRendererDeps) {
     const vp = getViewport(w, h);
 
     // In MapLibre Geo mode, MapLibre renders the geographic world basemap, DEM, links,
-    // nodes, and ACN natively. Keep radar-canvas transparent and draw only CAD tool overlays
+    // nodes, and ACN natively. Keep radar-canvas transparent and draw parity tactical overlays
+    // (SINR viewshed, ACN 4-sector scanning overlay, deployed equipment markers, and CAD tools)
     // projected through MapLibre's live camera.
     if (deps.getTerrainMapMode() === 'maplibre') {
       nodeMarkerLayer?.hide();
       const proj = deps.projectEnuToScreen;
       if (proj) {
         const safeProj = (xM: number, yM: number): RadarPoint2D => proj(xM, yM) ?? { x: -1e6, y: -1e6 };
+        const focusCtx = deps.getContextualMapContext();
+        const mapLayers = deps.getMapLayerRegistry();
+        const isHist = Boolean(deps.getHistoricalSnapshot());
+        const histSnap = isHist ? deps.getHistoricalSnapshot() : null;
+        const liveTelemetry = deps.getLatestTelemetry();
+        const acnPosWorld = histSnap
+          ? { x: histSnap.acn.posX, y: histSnap.acn.posY }
+          : { x: liveTelemetry?.acn_telemetry?.pos_x ?? 0, y: liveTelemetry?.acn_telemetry?.pos_y ?? 0 };
+
+        // 1. Live Polar SINR Viewshed Heatmap (when enabled via SINR Map button)
+        if (
+          deps.getViewshedHeatmapEnabled?.() &&
+          liveTelemetry?.viewshed_sinr_grid &&
+          Number.isFinite(acnPosWorld.x) &&
+          Number.isFinite(acnPosWorld.y)
+        ) {
+          drawPolarSinrViewshedOverlay(
+            ctx,
+            liveTelemetry.viewshed_sinr_grid,
+            acnPosWorld.x,
+            acnPosWorld.y,
+            safeProj
+          );
+        }
+
+        // 2. ACN 4-Sector Scanning Overlay & Rotating AESA Beams
+        const visAcnSectors = mapLayers?.getEffectiveVisibility('rf.acnSectors', focusCtx) ?? true;
+        if (visAcnSectors && Number.isFinite(acnPosWorld.x) && Number.isFinite(acnPosWorld.y)) {
+          const acnPt = proj(acnPosWorld.x, acnPosWorld.y);
+          if (acnPt) {
+            const rawHeadingDeg = histSnap?.acn_heading_deg ?? liveTelemetry?.acn_heading_deg;
+            const rawHeadingRad = histSnap?.acn?.headingRad ?? liveTelemetry?.acn_telemetry?.heading_rad;
+            const headingDeg =
+              typeof rawHeadingDeg === 'number' && Number.isFinite(rawHeadingDeg)
+                ? rawHeadingDeg
+                : typeof rawHeadingRad === 'number' && Number.isFinite(rawHeadingRad)
+                  ? ((Math.PI / 2 - rawHeadingRad) * 180) / Math.PI
+                  : 0;
+            const mapBearingDeg = deps.getMapBearingDeg?.() ?? 0;
+            const covKm = Number(
+              histSnap?.acn?.coverageRadiusKm ?? liveTelemetry?.acn_telemetry?.coverage_radius_km ?? 35
+            );
+            const covRadiusM = Number.isFinite(covKm) && covKm > 0 ? covKm * 1000 : 35000;
+            const edgePt = proj(acnPosWorld.x + covRadiusM, acnPosWorld.y);
+            const covRadiusPx = edgePt
+              ? Math.hypot(edgePt.x - acnPt.x, edgePt.y - acnPt.y)
+              : Math.min(w, h) * 0.28;
+            const sweepTimeS =
+              deps.getSweepTimeS?.() ??
+              Number(histSnap?.simulationTimeS ?? liveTelemetry?.sim_time_s ?? 0);
+            const selectedNodeId = deps.getSelectedNodeId();
+            const liveNodes = liveTelemetry?.nodes_telemetry || [];
+            const selNodeObj = liveNodes.find((n: any) => String(n.node_id) === String(selectedNodeId));
+            const rawSector =
+              selNodeObj?.active_sector ?? selNodeObj?.serving_sector ?? selNodeObj?.active_sector_id;
+            const activeSectorId =
+              typeof rawSector === 'number' && Number.isFinite(rawSector) ? rawSector : null;
+
+            drawAcn4SectorAndSweepOverlay(
+              ctx,
+              acnPt.x,
+              acnPt.y,
+              covRadiusPx,
+              w,
+              h,
+              headingDeg - mapBearingDeg,
+              sweepTimeS,
+              activeSectorId
+            );
+          }
+        }
+
+        // 3. Deployed Tactical RF Equipment Markers (Jammers, Relay Masts, ESM Sensors)
+        if (!histSnap && Array.isArray(liveTelemetry?.tactical_equipment) && liveTelemetry.tactical_equipment.length > 0) {
+          const eqPlacer = createLabelPlacer(w, h, 4, 3);
+          eqPlacer.reserveRect(0, 0, 48, h);
+          eqPlacer.reserveRect(Math.max(0, w - 96), 0, 96, 118);
+          eqPlacer.reserveRect(44, Math.max(0, h - 46), Math.max(0, w - 52), 46);
+          const refPtA = proj(acnPosWorld.x, acnPosWorld.y);
+          const refPtB = proj(acnPosWorld.x + 1000, acnPosWorld.y);
+          const scalePxPerM =
+            refPtA && refPtB ? Math.max(1e-5, Math.hypot(refPtB.x - refPtA.x, refPtB.y - refPtA.y) / 1000) : 0.005;
+          const eqSweepTimeS = deps.getSweepTimeS?.() ?? Number(liveTelemetry?.sim_time_s ?? 0);
+          drawTacticalEquipmentOverlays(
+            ctx,
+            liveTelemetry.tactical_equipment,
+            safeProj,
+            acnPosWorld,
+            scalePxPerM,
+            eqSweepTimeS,
+            eqPlacer
+          );
+        }
+
+        // 4. Precision CAD Tool Overlays
         const tbState = deps.getToolboxState();
         renderGeodeticRulerOverlay(ctx, w, h, tbState, vp, safeProj);
         renderPrecisionCursorProbeOverlay(ctx, w, h, tbState, vp, safeProj);
@@ -1005,8 +1202,11 @@ export function createRadar2dRenderer(deps: Radar2dRendererDeps) {
       : '';
     const probeHmSig =
       showProbeHm && hmEnabled && vsCanvas && vsRes?.isSiteWithinCoverage && Number.isFinite(vsRes.radiusM)
-        ? `${vsCanvasRefRevision}:${vsRes.siteXM}:${vsRes.siteYM}:${vsRes.radiusM}:${hmCfg?.mode ?? ''}:${hmCfg?.palette ?? ''}:${hmCfg?.opacity ?? ''}:${hmCfg?.showContours ?? ''}`
+        ? `${vsCanvasRefRevision}:${vsRes.siteXM}:${vsRes.siteYM}:${vsRes.radiusM}:${Number(vsRes.clearPct ?? 0).toFixed(2)}:${Number(vsRes.shadowPct ?? 0).toFixed(2)}:${hmCfg?.mode ?? ''}:${hmCfg?.palette ?? ''}:${hmCfg?.opacity ?? ''}:${hmCfg?.showContours ?? ''}`
         : 'none';
+    const bearingDeg = vp.bearingDeg ?? 0;
+    const bearingRad = (bearingDeg * Math.PI) / 180;
+    const isRotated = Math.abs(bearingDeg) > 1e-4;
     const nextStaticKey = [
       w,
       h,
@@ -1014,6 +1214,7 @@ export function createRadar2dRenderer(deps: Radar2dRendererDeps) {
       vp.rangeM,
       panOffset.xM,
       panOffset.yM,
+      bearingDeg.toFixed(2),
       activeBiomeIdForCarto ?? '',
       terrainMode,
       backdropMode,
@@ -1038,7 +1239,14 @@ export function createRadar2dRenderer(deps: Radar2dRendererDeps) {
       bgCtx.fillStyle = palette.voidBg;
       bgCtx.fillRect(0, 0, w, h);
 
-      // 2. Terrain DEM bounds & exterior world satellite basemap (Radar SAT mode when zoomed out past DEM)
+      // 2. Terrain DEM bounds & exterior world satellite basemap (rotated cleanly around center when bearingDeg != 0)
+      bgCtx.save();
+      if (isRotated) {
+        bgCtx.translate(w * 0.5, h * 0.5);
+        bgCtx.rotate(-bearingRad);
+        bgCtx.translate(-w * 0.5, -h * 0.5);
+      }
+
       const terrainBounds = (activeBackdrop && visTerrainDem)
         ? computeTerrainScreenBounds(
             deps.getActiveTerrainBounds(),
@@ -1049,29 +1257,52 @@ export function createRadar2dRenderer(deps: Radar2dRendererDeps) {
         : null;
 
       if ((isSatelliteTerrainMode || hasPmtiles || airGap) && worldTileLayer) {
+        const diag = Math.ceil(Math.hypot(w, h));
+        const padX = isRotated ? Math.ceil((diag - w) * 0.5) : 0;
+        const padY = isRotated ? Math.ceil((diag - h) * 0.5) : 0;
         const fullyCoveredByDem = Boolean(
           terrainBounds &&
           terrainBounds.isRealMode &&
-          terrainBounds.tl.x <= 0 &&
-          terrainBounds.tl.y <= 0 &&
-          terrainBounds.br.x >= w &&
-          terrainBounds.br.y >= h
+          terrainBounds.tl.x <= -padX &&
+          terrainBounds.tl.y <= -padY &&
+          terrainBounds.br.x >= w + padX &&
+          terrainBounds.br.y >= h + padY
         );
         if (!fullyCoveredByDem) {
           bgCtx.save();
           if (terrainBounds && terrainBounds.isRealMode && terrainBounds.width > 1 && terrainBounds.height > 1) {
-            // Clip world satellite imagery strictly OUTSIDE the Ladakh DEM coverage box so
-            // Radar mode always keeps its authentic dark-mode DEM hillshade inside the AO.
             bgCtx.beginPath();
-            bgCtx.rect(0, 0, w, h);
+            bgCtx.rect(-padX, -padY, w + padX * 2, h + padY * 2);
             bgCtx.rect(terrainBounds.tl.x, terrainBounds.tl.y, terrainBounds.width, terrainBounds.height);
             bgCtx.clip('evenodd');
           }
-          worldTileLayer.draw(bgCtx, vp, () => {
-            staticTileRevision++;
-            staticCacheKey = '';
-            deps.markDirty?.();
-          });
+          if (isRotated) {
+            const extW = diag;
+            const extH = diag;
+            const extRangeM = (Math.min(extW * 0.5, extH * 0.5) * 0.94) / Math.max(1e-9, geometry.scale);
+            bgCtx.translate(-(extW - w) * 0.5, -(extH - h) * 0.5);
+            worldTileLayer.draw(
+              bgCtx,
+              {
+                width: extW,
+                height: extH,
+                rangeM: extRangeM,
+                panOffsetX_m: vp.panOffsetX_m,
+                panOffsetY_m: vp.panOffsetY_m,
+              },
+              () => {
+                staticTileRevision++;
+                staticCacheKey = '';
+                deps.markDirty?.();
+              }
+            );
+          } else {
+            worldTileLayer.draw(bgCtx, vp, () => {
+              staticTileRevision++;
+              staticCacheKey = '';
+              deps.markDirty?.();
+            });
+          }
           bgCtx.restore();
         }
       }
@@ -1091,7 +1322,6 @@ export function createRadar2dRenderer(deps: Radar2dRendererDeps) {
               renderDemCoverageBoundary(bgCtx, boundaryGeom, MONO);
             }
           } else {
-            // Compact AO locator reticle when zoomed out to continental/world scale
             const cx = (terrainBounds.tl.x + terrainBounds.br.x) * 0.5;
             const cy = (terrainBounds.tl.y + terrainBounds.br.y) * 0.5;
             const aoLabel = resolveActiveAoLabel(deps.getActiveTerrainBounds(), deps.getLatestTelemetry());
@@ -1110,10 +1340,12 @@ export function createRadar2dRenderer(deps: Radar2dRendererDeps) {
       // 2b. Probe RF Signal Propagation Heat Map Overlay (draped over DEM relief, under links/nodes/HUD)
       if (showProbeHm && hmEnabled && vsCanvas && vsRes?.isSiteWithinCoverage && Number.isFinite(vsRes.radiusM)) {
         const r = vsRes.radiusM;
-        const nw = worldToScreen(vsRes.siteXM - r, vsRes.siteYM + r, w, h);
-        const se = worldToScreen(vsRes.siteXM + r, vsRes.siteYM - r, w, h);
-        const drawW = se.x - nw.x;
-        const drawH = se.y - nw.y;
+        const nwX = geometry.centerX + (vsRes.siteXM - r - panOffset.xM) * geometry.scale;
+        const nwY = geometry.centerY - (vsRes.siteYM + r - panOffset.yM) * geometry.scale;
+        const seX = geometry.centerX + (vsRes.siteXM + r - panOffset.xM) * geometry.scale;
+        const seY = geometry.centerY - (vsRes.siteYM - r - panOffset.yM) * geometry.scale;
+        const drawW = seX - nwX;
+        const drawH = seY - nwY;
         if (drawW > 4 && drawH > 4) {
           const opacity = Number.isFinite(hmCfg?.opacity)
             ? Math.max(0.15, Math.min(0.95, Number(hmCfg.opacity)))
@@ -1121,17 +1353,22 @@ export function createRadar2dRenderer(deps: Radar2dRendererDeps) {
           bgCtx.save();
           bgCtx.imageSmoothingEnabled = hmCfg?.mode !== 'viewshed';
           bgCtx.globalAlpha = opacity;
-          bgCtx.drawImage(vsCanvas, nw.x, nw.y, drawW, drawH);
+          bgCtx.drawImage(vsCanvas, nwX, nwY, drawW, drawH);
           bgCtx.restore();
         }
       }
 
-      // 4. Cartographic Overlays (Scale bar, True North, optional MGRS grid)
+      bgCtx.restore();
+
+      // 4. Cartographic Overlays (Optional MGRS grid only — Compass, Scale Bar & Zoom live in dedicated DOM HUD!)
       drawCartographicOverlays(bgCtx, {
         width: w,
         height: h,
         metersPerPixel: 1.0 / (geometry.scale || 1.0),
         showMgrsGrid: mgrsActive,
+        showCompassRose: false,
+        showScaleBar: false,
+        showZoomBadge: false,
         biomeId: activeBiomeIdForCarto,
         originLatDeg: activeBoundsForCarto?.centerLatDeg ?? worldTileLayer?.getOrigin?.()?.latDeg,
         originLonDeg: activeBoundsForCarto?.centerLonDeg ?? worldTileLayer?.getOrigin?.()?.lonDeg,
@@ -1186,8 +1423,8 @@ export function createRadar2dRenderer(deps: Radar2dRendererDeps) {
     // 3. Label placer initialization (dynamic nodes/ACNs placed per frame)
     activeLabelPlacer = createLabelPlacer(w, h, 4, 3);
     activeLabelPlacer.reserveRect(0, 0, 48, h);
-    activeLabelPlacer.reserveRect(Math.max(0, w - 122), Math.max(0, h - 42), 114, 34);
-    activeLabelPlacer.reserveRect(8, Math.max(0, h - 38), 256, 30);
+    activeLabelPlacer.reserveRect(Math.max(0, w - 96), 0, 96, 118);
+    activeLabelPlacer.reserveRect(44, Math.max(0, h - 46), Math.max(0, w - 52), 46);
 
     // 5. Telemetry & Links
     const isHist = Boolean(deps.getHistoricalSnapshot());
@@ -1207,6 +1444,7 @@ export function createRadar2dRenderer(deps: Radar2dRendererDeps) {
           posY: Number(n.posY),
           snrDb: n.snrDb,
           isLos: Boolean(n.isLos),
+          colorHex: typeof n.colorHex === 'string' ? n.colorHex : (typeof n.color_hex === 'string' ? n.color_hex : null),
           raw: n,
           markerStatus: resolveRadarNodeMarkerStatus(n),
         }))
@@ -1218,6 +1456,7 @@ export function createRadar2dRenderer(deps: Radar2dRendererDeps) {
           posY: Number(n.y_m ?? n.position?.[1] ?? 0),
           snrDb: n.snr_db,
           isLos: Boolean(n.terrain_is_los),
+          colorHex: typeof n.color_hex === 'string' ? n.color_hex : null,
           raw: n,
           markerStatus: resolveRadarNodeMarkerStatus(n),
         }));
@@ -1236,18 +1475,47 @@ export function createRadar2dRenderer(deps: Radar2dRendererDeps) {
       );
     }
 
+    // 5.05 Live Polar SINR Viewshed Heatmap (when enabled via SINR Map button)
+    if (
+      deps.getViewshedHeatmapEnabled?.() &&
+      liveTelemetry?.viewshed_sinr_grid &&
+      Number.isFinite(acnPosWorld.x) &&
+      Number.isFinite(acnPosWorld.y)
+    ) {
+      drawPolarSinrViewshedOverlay(
+        ctx,
+        liveTelemetry.viewshed_sinr_grid,
+        acnPosWorld.x,
+        acnPosWorld.y,
+        (xM, yM) => worldToScreen(xM, yM, w, h)
+      );
+    }
+
+    const acnVelX = Number(
+      histSnap
+        ? histSnap.acn?.velX ?? 0
+        : (liveTelemetry?.acn_telemetry as { velocity?: readonly number[]; vel_x?: number } | undefined)?.velocity?.[0] ??
+            liveTelemetry?.acn_telemetry?.vel_x ??
+            0
+    );
+    const acnVelY = Number(
+      histSnap
+        ? histSnap.acn?.velY ?? 0
+        : (liveTelemetry?.acn_telemetry as { velocity?: readonly number[]; vel_y?: number } | undefined)?.velocity?.[1] ??
+            liveTelemetry?.acn_telemetry?.vel_y ??
+            0
+    );
+    const resolvedAcnHeadingDeg = resolveAcnHeadingDeg({
+      velX: acnVelX,
+      velY: acnVelY,
+      acnHeadingDeg: histSnap?.acn_heading_deg ?? liveTelemetry?.acn_heading_deg,
+      headingRad: histSnap?.acn?.headingRad ?? liveTelemetry?.acn_telemetry?.heading_rad,
+    });
+
     // 5a. ACN 4-Sector Footprint & Rotating Radar Sweep Overlay
     const visAcnSectors = mapLayers?.getEffectiveVisibility('rf.acnSectors', focusCtx) ?? true;
     if (visAcnSectors && Number.isFinite(acnPosWorld.x) && Number.isFinite(acnPosWorld.y)) {
       const acnPt = worldToScreen(acnPosWorld.x, acnPosWorld.y, w, h);
-      const rawHeadingDeg = histSnap?.acn_heading_deg ?? liveTelemetry?.acn_heading_deg;
-      const rawHeadingRad = histSnap?.acn?.headingRad ?? liveTelemetry?.acn_telemetry?.heading_rad;
-      const headingDeg =
-        typeof rawHeadingDeg === 'number' && Number.isFinite(rawHeadingDeg)
-          ? rawHeadingDeg
-          : typeof rawHeadingRad === 'number' && Number.isFinite(rawHeadingRad)
-            ? ((Math.PI / 2 - rawHeadingRad) * 180) / Math.PI
-            : 0;
       const covKm = Number(
         histSnap?.acn?.coverageRadiusKm ?? liveTelemetry?.acn_telemetry?.coverage_radius_km ?? 35
       );
@@ -1270,7 +1538,7 @@ export function createRadar2dRenderer(deps: Radar2dRendererDeps) {
         covRadiusM * geometry.scale,
         w,
         h,
-        headingDeg,
+        resolvedAcnHeadingDeg - bearingDeg,
         sweepTimeS,
         activeSectorId
       );
@@ -1309,6 +1577,55 @@ export function createRadar2dRenderer(deps: Radar2dRendererDeps) {
       ctx.restore();
     }
 
+    // 5b. Selected-Link RF Overlays (0.6 F1 Fresnel Corridor, LOS Ray & Margin Pill, Crest / Obstacle Hits)
+    const visRfLos = mapLayers?.getEffectiveVisibility('rf.losAnalysis', focusCtx) ?? false;
+    const visRfFresnel = mapLayers?.getEffectiveVisibility('rf.fresnelZone', focusCtx) ?? false;
+    const visRfObstructions = mapLayers?.getEffectiveVisibility('rf.obstructionPoints', focusCtx) ?? false;
+    if ((visRfLos || visRfFresnel || visRfObstructions) && typeof selectedNodeId === 'number' && selectedNodeId >= 0) {
+      const rfProfile = liveTelemetry?.selected_node_fresnel?.profile ?? null;
+      const rfOverlay = computeRfOverlayGeometry(rfProfile, { expectedNodeId: selectedNodeId });
+      if (rfOverlay) {
+        renderRadarRfOverlay(ctx, rfOverlay, {
+          showLos: visRfLos,
+          showFresnel: visRfFresnel,
+          showObstructions: visRfObstructions || visRfLos || visRfFresnel,
+          fresnelOpacity: mapLayers?.getLayerOpacity('rf.fresnelZone') ?? 0.45,
+          monoFont: MONO,
+          projectWorldToScreen: (xM, yM) => worldToScreen(xM, yM, w, h),
+          viewportW: w,
+          viewportH: h,
+        });
+      }
+    }
+
+    // 5c. Scheduler-Synchronized Bidirectional Packet Travel Animation (UL Node -> ACN & DL ACN -> Node)
+    const visTransmissions = mapLayers?.getEffectiveVisibility('comm.transmissions', focusCtx) ?? true;
+    const txAlpha = typeof mapLayers?.getEffectiveAlpha === 'function'
+      ? (mapLayers.getEffectiveAlpha('comm.transmissions', focusCtx) ?? 0.92)
+      : 1.0;
+    if (visTransmissions && !histSnap && liveTelemetry && Number.isFinite(acnPosWorld.x) && Number.isFinite(acnPosWorld.y)) {
+      const animTimeS =
+        deps.getSweepTimeS?.() ??
+        Number(liveTelemetry.sim_time_s ?? 0);
+      const scheduledPackets = extractScheduledLinkPackets(liveTelemetry, {
+        animationTimeS: animTimeS,
+        selectedNodeId: typeof selectedNodeId === 'number' ? selectedNodeId : -1,
+        acnPosition: acnPosWorld,
+      });
+      if (scheduledPackets.length > 0) {
+        renderScheduledPackets2d(
+          ctx,
+          scheduledPackets,
+          (xM, yM) => worldToScreen(xM, yM, w, h),
+          {
+            alpha: txAlpha,
+            monoFont: MONO,
+            showSelectedBadge: !(visRfLos || visRfFresnel),
+          }
+        );
+      }
+    }
+
     // 6. Ground Nodes (GPU-composited DOM marker overlay with CSS/WAAPI transitions,
     //    falling back to canvas dots in headless environments without a DOM overlay)
     const visGroundNodes = mapLayers?.getEffectiveVisibility('entities.groundNodes', focusCtx) ?? true;
@@ -1320,6 +1637,7 @@ export function createRadar2dRenderer(deps: Radar2dRendererDeps) {
         rangeM: vp.rangeM,
         panX: pan.xM,
         panY: pan.yM,
+        bearingDeg,
       };
       const projections: RadarMarkerProjection[] = visGroundNodes
         ? nodes.map((node: any) => {
@@ -1332,6 +1650,7 @@ export function createRadar2dRenderer(deps: Radar2dRendererDeps) {
               selected: String(selectedNodeId) === String(node.nodeId),
               label: formatNodeRadarCallout(node.nodeId, node.callsign, node.teamName),
               snrDb: typeof node.snrDb === 'number' ? node.snrDb : null,
+              colorHex: node.colorHex ?? null,
             };
           })
         : [];
@@ -1342,7 +1661,7 @@ export function createRadar2dRenderer(deps: Radar2dRendererDeps) {
         const nodePt = worldToScreen(node.posX, node.posY, w, h);
         const isSelected = String(selectedNodeId) === String(node.nodeId);
 
-        ctx.fillStyle = isSelected ? palette.accent : palette.textSecondary;
+        ctx.fillStyle = node.colorHex || (isSelected ? palette.accent : palette.textSecondary);
         ctx.strokeStyle = palette.voidBg;
         ctx.lineWidth = 1.5;
 
@@ -1388,14 +1707,36 @@ export function createRadar2dRenderer(deps: Radar2dRendererDeps) {
           ctx.stroke();
           ctx.setLineDash([]);
 
-          // Secondary ACN marker (triangle in CVD-safe relay accent)
+          // Secondary ACN marker rotated along its travel heading
+          const secHdgDeg = resolveAcnHeadingDeg({
+            velX: sec.vel_x ?? sec.velocity?.[0],
+            velY: sec.vel_y ?? sec.velocity?.[1],
+            acnHeadingDeg: sec.heading_deg,
+            headingRad: sec.heading_rad,
+          });
+          const secRad = ((secHdgDeg - bearingDeg) * Math.PI) / 180;
+          const secCos = Math.cos(secRad);
+          const secSin = Math.sin(secRad);
+          const secRot = (lx: number, ly: number): [number, number] => [
+            secPt.x + lx * secCos - ly * secSin,
+            secPt.y + lx * secSin + ly * secCos,
+          ];
+          const secPoly: ReadonlyArray<readonly [number, number]> = [
+            secRot(0, -8.5),
+            secRot(6.5, 5.5),
+            secRot(1.6, 2.8),
+            secRot(0, 4.6),
+            secRot(-1.6, 2.8),
+            secRot(-6.5, 5.5),
+          ];
           ctx.fillStyle = palette.relay;
           ctx.strokeStyle = palette.voidBg;
           ctx.lineWidth = 1.5;
           ctx.beginPath();
-          ctx.moveTo(secPt.x, secPt.y - 7);
-          ctx.lineTo(secPt.x + 6, secPt.y + 5);
-          ctx.lineTo(secPt.x - 6, secPt.y + 5);
+          ctx.moveTo(secPoly[0][0], secPoly[0][1]);
+          for (let pi = 1; pi < secPoly.length; pi++) {
+            ctx.lineTo(secPoly[pi][0], secPoly[pi][1]);
+          }
           ctx.closePath();
           ctx.fill();
           ctx.stroke();
@@ -1409,24 +1750,56 @@ export function createRadar2dRenderer(deps: Radar2dRendererDeps) {
         }
       }
 
-      // Primary ACN marker
+      // Primary ACN marker — rotated swept-wing chevron facing direction of travel
+      const acnRad = ((resolvedAcnHeadingDeg - bearingDeg) * Math.PI) / 180;
+      const acnCos = Math.cos(acnRad);
+      const acnSin = Math.sin(acnRad);
+      const acnRot = (lx: number, ly: number): [number, number] => [
+        acnPt.x + lx * acnCos - ly * acnSin,
+        acnPt.y + lx * acnSin + ly * acnCos,
+      ];
+
+      // Short forward heading vector tick
+      const [noseBaseX, noseBaseY] = acnRot(0, -9);
+      const [noseTipX, noseTipY] = acnRot(0, -15.5);
+      ctx.beginPath();
+      ctx.moveTo(noseBaseX, noseBaseY);
+      ctx.lineTo(noseTipX, noseTipY);
+      ctx.strokeStyle = palette.accent;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      const acnPoly: ReadonlyArray<readonly [number, number]> = [
+        acnRot(0, -9),
+        acnRot(8.5, 6.5),
+        acnRot(2.2, 3.2),
+        acnRot(0, 5.5),
+        acnRot(-2.2, 3.2),
+        acnRot(-8.5, 6.5),
+      ];
       ctx.fillStyle = palette.accent;
       ctx.strokeStyle = palette.voidBg;
-      ctx.lineWidth = 2.0;
-
-      // Triangle icon
+      ctx.lineWidth = 1.8;
       ctx.beginPath();
-      ctx.moveTo(acnPt.x, acnPt.y - 9);
-      ctx.lineTo(acnPt.x + 7, acnPt.y + 6);
-      ctx.lineTo(acnPt.x - 7, acnPt.y + 6);
+      ctx.moveTo(acnPoly[0][0], acnPoly[0][1]);
+      for (let pi = 1; pi < acnPoly.length; pi++) {
+        ctx.lineTo(acnPoly[pi][0], acnPoly[pi][1]);
+      }
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
 
+      // Center fuselage beacon dot
+      const [beaconX, beaconY] = acnRot(0, -1.5);
+      ctx.beginPath();
+      ctx.arc(beaconX, beaconY, 1.5, 0, TAU);
+      ctx.fillStyle = palette.voidBg;
+      ctx.fill();
+
       const acnLabel = secondaryAcns.length > 0 ? 'ACN-1' : 'ACN';
       ctx.font = `bold 10px ${MONO}`;
       const acnLabelW = Math.max(24, ctx.measureText(acnLabel).width || acnLabel.length * 6.5);
-      const acnPlaced = activeLabelPlacer.placeLabel(acnPt.x + 10, acnPt.y - 12, acnLabelW, 12, acnPt.x, acnPt.y);
+      const acnPlaced = activeLabelPlacer.placeLabel(acnPt.x + 12, acnPt.y - 12, acnLabelW, 12, acnPt.x, acnPt.y);
       ctx.fillStyle = palette.accent;
       ctx.fillText(acnLabel, acnPlaced.x, acnPlaced.y + 10);
       ctx.restore();

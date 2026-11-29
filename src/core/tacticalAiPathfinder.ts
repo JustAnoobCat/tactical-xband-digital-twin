@@ -34,6 +34,7 @@ import { LinkBudgetEngine, MODCOD_TABLE } from './linkBudget';
 import { EnvironmentConfig, NodeType, RFConfig } from './config';
 import type { Position3D } from '../shared/types';
 import { normalizeObstacle, footprintInterval, obstacleContainsPoint, obstacleSurfaceHeight, ObstacleField, type Obstacle } from './obstacles';
+import { wasmFindWalkablePathAStar } from './wasmPhysicsBridge';
 import {
   smoothWaypointsKinematically,
   auditPathKinematicFeasibility,
@@ -679,64 +680,90 @@ export function computeAiRecoveryAdvisory(params: AiRecoveryAdvisoryParams): AiN
         detouredAroundObstacle = false;
       } else {
         // Direct path blocked by intermediate cliff or 3D barrier.
-        // Test two 2-segment dogleg detour paths (deflecting laterally by ±40° or around obstacle buffer).
-        const dx = candX - nodeX;
-        const dy = candY - nodeY;
-        const dist = Math.hypot(dx, dy);
+        // 1. Primary: True 8-connected Tobler A* walkable terrain pathfinder (handles U-shaped cliffs & complex obstacle walls).
+        const astarRes = findWalkablePathAStar({
+          startX: nodeX,
+          startY: nodeY,
+          goalX: candX,
+          goalY: candY,
+          nodeType,
+          getElevationAt,
+          obstacles,
+        });
+        if (astarRes.pathFound && astarRes.waypoints.length >= 2) {
+          const astarEval = evaluateGroundPathWalkability(
+            astarRes.waypoints,
+            nodeType,
+            getElevationAt,
+            obstacles
+          );
+          if (astarEval.isWalkable) {
+            chosenPath = astarRes.waypoints;
+            chosenPathEval = astarEval;
+            detouredAroundObstacle = directEval.blockedByObstacle || astarRes.waypoints.length > 2;
+          }
+        }
 
-        if (dist >= 2.0) {
-          const mx = nodeX + 0.5 * dx;
-          const my = nodeY + 0.5 * dy;
-          const nx = -dy / dist;
-          const ny = dx / dist;
+        // 2. Secondary fallback: 2-segment lateral dogleg detours (±40° or obstacle clearance buffer)
+        if (!chosenPath || !chosenPathEval) {
+          const dx = candX - nodeX;
+          const dy = candY - nodeY;
+          const dist = Math.hypot(dx, dy);
 
-          let obstacleBuffer = 0.0;
-          if (directEval.blockedByObstacle && obstacles && obstacles.length > 0) {
-            for (const obs of obstacles) {
-              if (!obs) continue;
-              const r = obs.radiusM ?? obs.radius_m ?? Math.hypot(obs.widthM ?? obs.width_m ?? 50, obs.depthM ?? obs.depth_m ?? 50) * 0.5;
-              if (r > obstacleBuffer) {
-                obstacleBuffer = r;
+          if (dist >= 2.0) {
+            const mx = nodeX + 0.5 * dx;
+            const my = nodeY + 0.5 * dy;
+            const nx = -dy / dist;
+            const ny = dx / dist;
+
+            let obstacleBuffer = 0.0;
+            if (directEval.blockedByObstacle && obstacles && obstacles.length > 0) {
+              for (const obs of obstacles) {
+                if (!obs) continue;
+                const r = obs.radiusM ?? obs.radius_m ?? Math.hypot(obs.widthM ?? obs.width_m ?? 50, obs.depthM ?? obs.depth_m ?? 50) * 0.5;
+                if (r > obstacleBuffer) {
+                  obstacleBuffer = r;
+                }
               }
             }
-          }
 
-          const lateralOffset = Math.max(0.5 * dist * Math.tan((40.0 * Math.PI) / 180.0), obstacleBuffer + 20.0);
+            const lateralOffset = Math.max(0.5 * dist * Math.tan((40.0 * Math.PI) / 180.0), obstacleBuffer + 20.0);
 
-          const midXPlus = mx + nx * lateralOffset;
-          const midYPlus = my + ny * lateralOffset;
-          const midZPlus = getElevationAt(midXPlus, midYPlus);
-          const pathPlus: readonly Position3D[] = [startPos, [midXPlus, midYPlus, midZPlus], targetPos];
-          const evalPlus = evaluateGroundPathWalkability(pathPlus, nodeType, getElevationAt, obstacles);
+            const midXPlus = mx + nx * lateralOffset;
+            const midYPlus = my + ny * lateralOffset;
+            const midZPlus = getElevationAt(midXPlus, midYPlus);
+            const pathPlus: readonly Position3D[] = [startPos, [midXPlus, midYPlus, midZPlus], targetPos];
+            const evalPlus = evaluateGroundPathWalkability(pathPlus, nodeType, getElevationAt, obstacles);
 
-          const midXMinus = mx - nx * lateralOffset;
-          const midYMinus = my - ny * lateralOffset;
-          const midZMinus = getElevationAt(midXMinus, midYMinus);
-          const pathMinus: readonly Position3D[] = [startPos, [midXMinus, midYMinus, midZMinus], targetPos];
-          const evalMinus = evaluateGroundPathWalkability(pathMinus, nodeType, getElevationAt, obstacles);
+            const midXMinus = mx - nx * lateralOffset;
+            const midYMinus = my - ny * lateralOffset;
+            const midZMinus = getElevationAt(midXMinus, midYMinus);
+            const pathMinus: readonly Position3D[] = [startPos, [midXMinus, midYMinus, midZMinus], targetPos];
+            const evalMinus = evaluateGroundPathWalkability(pathMinus, nodeType, getElevationAt, obstacles);
 
-          if (evalPlus.isWalkable && evalMinus.isWalkable) {
-            if (evalPlus.totalEtaSeconds <= evalMinus.totalEtaSeconds) {
+            if (evalPlus.isWalkable && evalMinus.isWalkable) {
+              if (evalPlus.totalEtaSeconds <= evalMinus.totalEtaSeconds) {
+                chosenPath = pathPlus;
+                chosenPathEval = evalPlus;
+              } else {
+                chosenPath = pathMinus;
+                chosenPathEval = evalMinus;
+              }
+              detouredAroundObstacle = directEval.blockedByObstacle;
+            } else if (evalPlus.isWalkable) {
               chosenPath = pathPlus;
               chosenPathEval = evalPlus;
-            } else {
+              detouredAroundObstacle = directEval.blockedByObstacle;
+            } else if (evalMinus.isWalkable) {
               chosenPath = pathMinus;
               chosenPathEval = evalMinus;
+              detouredAroundObstacle = directEval.blockedByObstacle;
             }
-            detouredAroundObstacle = directEval.blockedByObstacle;
-          } else if (evalPlus.isWalkable) {
-            chosenPath = pathPlus;
-            chosenPathEval = evalPlus;
-            detouredAroundObstacle = directEval.blockedByObstacle;
-          } else if (evalMinus.isWalkable) {
-            chosenPath = pathMinus;
-            chosenPathEval = evalMinus;
-            detouredAroundObstacle = directEval.blockedByObstacle;
           }
         }
       }
 
-      // If neither direct path nor contour dogleg detours are walkable, strictly reject candidate site!
+      // If neither direct path, A* route, nor contour dogleg detours are walkable, strictly reject candidate site!
       if (!chosenPath || !chosenPathEval) {
         continue;
       }
@@ -1566,3 +1593,655 @@ export function predictNodeBlackoutCountdown(
     warningText: 'LoS trajectory clear for next 15 seconds.',
   };
 }
+
+// ============================================================================
+// POLISH-B (v5.5.0): True 8-Connected Tobler A* Walkable Terrain Pathfinder
+// (WASM-First when Pinned DEM Available, Matching Pure-TS Fallback Otherwise)
+// ============================================================================
+
+export interface AStarDemGridInput {
+  readonly data: Float32Array;
+  readonly cols: number;
+  readonly rows: number;
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
+}
+
+export interface AStarWalkablePathOptions {
+  readonly startX: number;
+  readonly startY: number;
+  readonly goalX: number;
+  readonly goalY: number;
+  readonly nodeType?: string;
+  readonly maxSlopeDeg?: number;
+  readonly getElevationAt: (x: number, y: number) => number;
+  readonly obstacles?: readonly any[];
+  /** Optional explicit axis-aligned rectangular obstacles `[minX, maxX, minY, maxY]` */
+  readonly obstacleBoxes?: readonly (readonly [number, number, number, number])[];
+  /** Optional raw DEM raster to invoke the pinned Rust/WASM A* kernel directly */
+  readonly demGrid?: AStarDemGridInput | null;
+  readonly maxExpansions?: number;
+}
+
+export interface AStarWalkablePathResult {
+  readonly waypoints: readonly Position3D[];
+  readonly totalEtaS: number;
+  readonly totalDistM: number;
+  readonly pathFound: boolean;
+  readonly expansions: number;
+  readonly usedWasm: boolean;
+}
+
+interface AStarOpenNode {
+  f: number;
+  g: number;
+  gx: number;
+  gy: number;
+}
+
+class AStarMinHeap {
+  private readonly data: AStarOpenNode[] = [];
+
+  public get size(): number {
+    return this.data.length;
+  }
+
+  private less(a: AStarOpenNode, b: AStarOpenNode): boolean {
+    if (a.f !== b.f) return a.f < b.f;
+    if (a.g !== b.g) return a.g < b.g;
+    if (a.gx !== b.gx) return a.gx < b.gx;
+    return a.gy < b.gy;
+  }
+
+  public push(node: AStarOpenNode): void {
+    const arr = this.data;
+    arr.push(node);
+    let idx = arr.length - 1;
+    while (idx > 0) {
+      const parent = (idx - 1) >> 1;
+      if (!this.less(arr[idx], arr[parent])) break;
+      const tmp = arr[parent];
+      arr[parent] = arr[idx];
+      arr[idx] = tmp;
+      idx = parent;
+    }
+  }
+
+  public pop(): AStarOpenNode | undefined {
+    const arr = this.data;
+    const n = arr.length;
+    if (n === 0) return undefined;
+    const top = arr[0];
+    const last = arr.pop()!;
+    if (n > 1) {
+      arr[0] = last;
+      let idx = 0;
+      const len = arr.length;
+      while (true) {
+        const left = (idx << 1) + 1;
+        const right = left + 1;
+        let smallest = idx;
+        if (left < len && this.less(arr[left], arr[smallest])) {
+          smallest = left;
+        }
+        if (right < len && this.less(arr[right], arr[smallest])) {
+          smallest = right;
+        }
+        if (smallest === idx) break;
+        const tmp = arr[idx];
+        arr[idx] = arr[smallest];
+        arr[smallest] = tmp;
+        idx = smallest;
+      }
+    }
+    return top;
+  }
+}
+
+function segmentIntersectsAabb2D(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number
+): boolean {
+  if (
+    (x0 >= minX && x0 <= maxX && y0 >= minY && y0 <= maxY) ||
+    (x1 >= minX && x1 <= maxX && y1 >= minY && y1 <= maxY)
+  ) {
+    return true;
+  }
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  let tMin = 0.0;
+  let tMax = 1.0;
+
+  if (Math.abs(dx) < 1e-12) {
+    if (x0 < minX || x0 > maxX) return false;
+  } else {
+    const invDx = 1.0 / dx;
+    let t1 = (minX - x0) * invDx;
+    let t2 = (maxX - x0) * invDx;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    if (t1 > tMin) tMin = t1;
+    if (t2 < tMax) tMax = t2;
+    if (tMin > tMax) return false;
+  }
+
+  if (Math.abs(dy) < 1e-12) {
+    if (y0 < minY || y0 > maxY) return false;
+  } else {
+    const invDy = 1.0 / dy;
+    let t1 = (minY - y0) * invDy;
+    let t2 = (maxY - y0) * invDy;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    if (t1 > tMin) tMin = t1;
+    if (t2 < tMax) tMax = t2;
+    if (tMin > tMax) return false;
+  }
+
+  return tMax >= 0.0 && tMin <= 1.0;
+}
+
+function packObstacleAabbsFlat(
+  obstacles?: readonly any[],
+  obstacleBoxes?: readonly (readonly [number, number, number, number])[]
+): { normalized: Obstacle[]; boxes: number[] } {
+  const normalized: Obstacle[] = [];
+  const boxes: number[] = [];
+
+  if (obstacleBoxes && obstacleBoxes.length > 0) {
+    for (const box of obstacleBoxes) {
+      if (box.length >= 4 && box.every((v) => Number.isFinite(v))) {
+        boxes.push(box[0], box[1], box[2], box[3]);
+      }
+    }
+  }
+
+  if (obstacles && obstacles.length > 0) {
+    for (const raw of obstacles) {
+      if (!raw) continue;
+      try {
+        const obs = normalizeObstacle(raw);
+        normalized.push(obs);
+        // Compute conservative axis-aligned bounding box for WASM path
+        const cx = obs.xM;
+        const cy = obs.yM;
+        let halfX = 25.0;
+        let halfY = 25.0;
+        if (obs.shape === 'cone') {
+          const r = obs.radiusM;
+          halfX = r;
+          halfY = r;
+        } else {
+          const hw = obs.widthM * 0.5;
+          const hd = obs.depthM * 0.5;
+          const yawRad = (obs.rotationDeg * Math.PI) / 180.0;
+          const c = Math.abs(Math.cos(yawRad));
+          const s = Math.abs(Math.sin(yawRad));
+          halfX = hw * c + hd * s;
+          halfY = hw * s + hd * c;
+        }
+        boxes.push(cx - halfX, cx + halfX, cy - halfY, cy + halfY);
+      } catch {
+        // Ignore malformed obstacle
+      }
+    }
+  }
+
+  return { normalized, boxes };
+}
+
+function astarSegmentBlocked(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  normalizedObstacles: readonly Obstacle[],
+  explicitBoxes?: readonly (readonly [number, number, number, number])[]
+): boolean {
+  if (explicitBoxes && explicitBoxes.length > 0) {
+    for (let i = 0; i < explicitBoxes.length; i++) {
+      const b = explicitBoxes[i];
+      if (segmentIntersectsAabb2D(x0, y0, x1, y1, b[0], b[1], b[2], b[3])) {
+        return true;
+      }
+    }
+  }
+  if (normalizedObstacles.length > 0) {
+    for (let i = 0; i < normalizedObstacles.length; i++) {
+      const obs = normalizedObstacles[i];
+      if (
+        footprintInterval(obs, [x0, y0], [x1, y1]) !== null ||
+        obstacleContainsPoint(obs, x0, y0) ||
+        obstacleContainsPoint(obs, x1, y1)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function evaluateAStarSegment(
+  getElevationAt: (x: number, y: number) => number,
+  x0: number,
+  y0: number,
+  z0: number,
+  x1: number,
+  y1: number,
+  maxSlopeDeg: number,
+  vMaxMs: number,
+  normalizedObstacles: readonly Obstacle[],
+  explicitBoxes?: readonly (readonly [number, number, number, number])[]
+): { etaS: number; distM: number; endZ: number } | null {
+  if (!Number.isFinite(z0)) return null;
+  if (astarSegmentBlocked(x0, y0, x1, y1, normalizedObstacles, explicitBoxes)) {
+    return null;
+  }
+
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 1e-6) {
+    return { etaS: 0.0, distM: 0.0, endZ: z0 };
+  }
+
+  const numSubsteps = Math.max(1, Math.ceil(dist / 25.0));
+  const stepDist = dist / numSubsteps;
+  let prevZ = z0;
+  let totalEta = 0.0;
+
+  for (let s = 1; s <= numSubsteps; s++) {
+    const u = s / numSubsteps;
+    const sx = x0 + u * dx;
+    const sy = y0 + u * dy;
+    const sz = getElevationAt(sx, sy);
+    if (!Number.isFinite(sz)) return null;
+    const dz = sz - prevZ;
+    const slopeDeg = (Math.atan2(Math.abs(dz), stepDist) * 180.0) / Math.PI;
+    if (slopeDeg > maxSlopeDeg) return null;
+    const speedMs = Math.max(0.1, vMaxMs * Math.exp(-3.5 * Math.abs(dz / stepDist + 0.05)));
+    totalEta += stepDist / speedMs;
+    prevZ = sz;
+  }
+
+  return { etaS: totalEta, distM: dist, endZ: prevZ };
+}
+
+/**
+ * 8-connected Tobler A* walkable terrain pathfinder with adaptive step (25–60 m),
+ * bounded expansions (<= 4,096), NaN elevation guards, unit slope limits (30° soldier / 18° vehicle),
+ * rectangular/CAD obstacle avoidance, and collinear waypoint simplification.
+ *
+ * Uses the pinned Rust/WASM kernel automatically when a DEM raster and compiled WASM export
+ * are available, with an exact pure-TypeScript fallback otherwise.
+ */
+export function findWalkablePathAStar(options: AStarWalkablePathOptions): AStarWalkablePathResult {
+  const {
+    startX,
+    startY,
+    goalX,
+    goalY,
+    nodeType = 'SOLDIER',
+    getElevationAt,
+    obstacles,
+    obstacleBoxes,
+    demGrid,
+  } = options;
+
+  const maxExpansions = Math.min(4096, Math.max(64, Math.trunc(options.maxExpansions ?? 4096)));
+  const isVehicle = nodeType.toUpperCase() === 'MCP' || nodeType.toUpperCase() === 'VEHICLE';
+  const maxSlopeDeg =
+    typeof options.maxSlopeDeg === 'number' && Number.isFinite(options.maxSlopeDeg)
+      ? options.maxSlopeDeg
+      : getMaxPassableSlopeDeg(nodeType);
+  const vMaxMs = isVehicle ? 8.5 : 2.2;
+
+  const empty: AStarWalkablePathResult = {
+    waypoints: [],
+    totalEtaS: 0.0,
+    totalDistM: 0.0,
+    pathFound: false,
+    expansions: 0,
+    usedWasm: false,
+  };
+
+  if (
+    !Number.isFinite(startX) ||
+    !Number.isFinite(startY) ||
+    !Number.isFinite(goalX) ||
+    !Number.isFinite(goalY) ||
+    !Number.isFinite(maxSlopeDeg) ||
+    maxSlopeDeg <= 0
+  ) {
+    return empty;
+  }
+
+  const { normalized: normalizedObstacles, boxes: flatBoxes } = packObstacleAabbsFlat(
+    obstacles,
+    obstacleBoxes
+  );
+
+  // Fast Rust/WASM path when raw DEM grid & pinned A* export are available
+  if (demGrid && demGrid.data.length >= demGrid.cols * demGrid.rows) {
+    const wasmRes = wasmFindWalkablePathAStar(
+      demGrid.data,
+      demGrid.cols,
+      demGrid.rows,
+      demGrid.minX,
+      demGrid.maxX,
+      demGrid.minY,
+      demGrid.maxY,
+      startX,
+      startY,
+      goalX,
+      goalY,
+      maxSlopeDeg,
+      isVehicle,
+      new Float64Array(flatBoxes)
+    );
+    if (wasmRes !== null) {
+      return {
+        waypoints: wasmRes.waypoints.map((w): Position3D => [w[0], w[1], w[2]]),
+        totalEtaS: wasmRes.totalEtaS,
+        totalDistM: wasmRes.totalDistM,
+        pathFound: wasmRes.pathFound,
+        expansions: wasmRes.expansions,
+        usedWasm: true,
+      };
+    }
+  }
+
+  const startZ = getElevationAt(startX, startY);
+  const goalZ = getElevationAt(goalX, goalY);
+  if (!Number.isFinite(startZ) || !Number.isFinite(goalZ)) {
+    return empty;
+  }
+
+  if (
+    astarSegmentBlocked(startX, startY, startX, startY, normalizedObstacles, obstacleBoxes) ||
+    astarSegmentBlocked(goalX, goalY, goalX, goalY, normalizedObstacles, obstacleBoxes)
+  ) {
+    return empty;
+  }
+
+  const directDist = Math.hypot(goalX - startX, goalY - startY);
+  if (directDist < 1.0) {
+    return {
+      waypoints: [
+        [startX, startY, startZ],
+        [goalX, goalY, goalZ],
+      ],
+      totalEtaS: 0.0,
+      totalDistM: directDist,
+      pathFound: true,
+      expansions: 0,
+      usedWasm: false,
+    };
+  }
+
+  const directSeg = evaluateAStarSegment(
+    getElevationAt,
+    startX,
+    startY,
+    startZ,
+    goalX,
+    goalY,
+    maxSlopeDeg,
+    vMaxMs,
+    normalizedObstacles,
+    obstacleBoxes
+  );
+  if (directSeg !== null) {
+    return {
+      waypoints: [
+        [startX, startY, startZ],
+        [goalX, goalY, goalZ],
+      ],
+      totalEtaS: directSeg.etaS,
+      totalDistM: directSeg.distM,
+      pathFound: true,
+      expansions: 1,
+      usedWasm: false,
+    };
+  }
+
+  // Adaptive step clamped to [25 m, 60 m]
+  const cellStepM = Math.max(25.0, Math.min(60.0, directDist / 24.0));
+  const snapRadiusM = cellStepM * 1.5;
+
+  const packKey = (gx: number, gy: number): number => (gx + 32768) * 65536 + (gy + 32768);
+  const heuristic = (x: number, y: number): number => Math.hypot(goalX - x, goalY - y) / vMaxMs;
+
+  const openHeap = new AStarMinHeap();
+  const gScores = new Map<number, number>();
+  const elevCache = new Map<number, number>();
+  const cameFrom = new Map<number, { gx: number; gy: number }>();
+
+  const startKey = packKey(0, 0);
+  gScores.set(startKey, 0.0);
+  elevCache.set(startKey, startZ);
+  openHeap.push({ f: heuristic(startX, startY), g: 0.0, gx: 0, gy: 0 });
+
+  const DIRS: readonly (readonly [number, number])[] = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+    [1, 1],
+    [1, -1],
+    [-1, 1],
+    [-1, -1],
+  ];
+
+  let expansions = 0;
+  let bestGoalParent: { gx: number; gy: number } | null = null;
+  let bestGoalG = Number.POSITIVE_INFINITY;
+
+  while (openHeap.size > 0) {
+    const curr = openHeap.pop()!;
+    const currKey = packKey(curr.gx, curr.gy);
+    const knownG = gScores.get(currKey);
+    if (knownG !== undefined && curr.g > knownG + 1e-9) {
+      continue;
+    }
+    if (curr.f >= bestGoalG) {
+      break;
+    }
+    if (expansions >= maxExpansions) {
+      break;
+    }
+    expansions++;
+
+    const cx = startX + curr.gx * cellStepM;
+    const cy = startY + curr.gy * cellStepM;
+    const cz = elevCache.get(currKey) ?? startZ;
+
+    if (Math.hypot(goalX - cx, goalY - cy) <= snapRadiusM) {
+      const snapSeg = evaluateAStarSegment(
+        getElevationAt,
+        cx,
+        cy,
+        cz,
+        goalX,
+        goalY,
+        maxSlopeDeg,
+        vMaxMs,
+        normalizedObstacles,
+        obstacleBoxes
+      );
+      if (snapSeg !== null) {
+        const candG = curr.g + snapSeg.etaS;
+        if (candG < bestGoalG) {
+          bestGoalG = candG;
+          bestGoalParent = { gx: curr.gx, gy: curr.gy };
+        }
+      }
+    }
+
+    for (let d = 0; d < DIRS.length; d++) {
+      const ngx = curr.gx + DIRS[d][0];
+      const ngy = curr.gy + DIRS[d][1];
+      const nkey = packKey(ngx, ngy);
+
+      const nx = startX + ngx * cellStepM;
+      const ny = startY + ngy * cellStepM;
+
+      let nz = elevCache.get(nkey);
+      if (nz === undefined) {
+        nz = getElevationAt(nx, ny);
+        elevCache.set(nkey, nz);
+      }
+      if (!Number.isFinite(nz)) continue;
+
+      const edgeSeg = evaluateAStarSegment(
+        getElevationAt,
+        cx,
+        cy,
+        cz,
+        nx,
+        ny,
+        maxSlopeDeg,
+        vMaxMs,
+        normalizedObstacles,
+        obstacleBoxes
+      );
+      if (edgeSeg === null) continue;
+
+      const tentativeG = curr.g + edgeSeg.etaS;
+      if (tentativeG >= bestGoalG) continue;
+
+      const prevG = gScores.get(nkey) ?? Number.POSITIVE_INFINITY;
+      if (tentativeG + 1e-9 < prevG) {
+        gScores.set(nkey, tentativeG);
+        cameFrom.set(nkey, { gx: curr.gx, gy: curr.gy });
+        openHeap.push({
+          f: tentativeG + heuristic(nx, ny),
+          g: tentativeG,
+          gx: ngx,
+          gy: ngy,
+        });
+      }
+    }
+  }
+
+  if (!bestGoalParent) {
+    return {
+      waypoints: [],
+      totalEtaS: 0.0,
+      totalDistM: 0.0,
+      pathFound: false,
+      expansions,
+      usedWasm: false,
+    };
+  }
+
+  // Reconstruct raw polyline
+  const revCoords: { gx: number; gy: number }[] = [];
+  let trace: { gx: number; gy: number } | undefined = bestGoalParent;
+  while (trace) {
+    revCoords.push(trace);
+    trace = cameFrom.get(packKey(trace.gx, trace.gy));
+  }
+  revCoords.reverse();
+
+  const rawWaypoints: Position3D[] = [];
+  for (let i = 0; i < revCoords.length; i++) {
+    const pt = revCoords[i];
+    const wx = startX + pt.gx * cellStepM;
+    const wy = startY + pt.gy * cellStepM;
+    const wz = elevCache.get(packKey(pt.gx, pt.gy)) ?? startZ;
+    rawWaypoints.push([wx, wy, wz]);
+  }
+  const lastWp = rawWaypoints[rawWaypoints.length - 1];
+  if (!lastWp || Math.hypot(lastWp[0] - goalX, lastWp[1] - goalY) > 0.5) {
+    rawWaypoints.push([goalX, goalY, goalZ]);
+  }
+
+  // Collinear waypoint simplification (preserving obstacle/slope safety)
+  const simplified: Position3D[] = [rawWaypoints[0]];
+  for (let i = 1; i < rawWaypoints.length - 1; i++) {
+    const prev = simplified[simplified.length - 1];
+    const curr = rawWaypoints[i];
+    const next = rawWaypoints[i + 1];
+
+    const ax = curr[0] - prev[0];
+    const ay = curr[1] - prev[1];
+    const bx = next[0] - curr[0];
+    const by = next[1] - curr[1];
+    const lenA = Math.hypot(ax, ay);
+    const lenB = Math.hypot(bx, by);
+
+    let isCollinear = true;
+    if (lenA > 1e-6 && lenB > 1e-6) {
+      const cross = Math.abs(ax * by - ay * bx) / (lenA * lenB);
+      const dot = (ax * bx + ay * by) / (lenA * lenB);
+      isCollinear = cross < 1e-4 && dot > 0.0;
+    }
+
+    if (
+      isCollinear &&
+      evaluateAStarSegment(
+        getElevationAt,
+        prev[0],
+        prev[1],
+        prev[2],
+        next[0],
+        next[1],
+        maxSlopeDeg,
+        vMaxMs,
+        normalizedObstacles,
+        obstacleBoxes
+      ) !== null
+    ) {
+      continue;
+    }
+    simplified.push(curr);
+  }
+  simplified.push(rawWaypoints[rawWaypoints.length - 1]);
+
+  let totalEtaS = 0.0;
+  let totalDistM = 0.0;
+  for (let i = 0; i < simplified.length - 1; i++) {
+    const seg = evaluateAStarSegment(
+      getElevationAt,
+      simplified[i][0],
+      simplified[i][1],
+      simplified[i][2],
+      simplified[i + 1][0],
+      simplified[i + 1][1],
+      maxSlopeDeg,
+      vMaxMs,
+      normalizedObstacles,
+      obstacleBoxes
+    );
+    if (seg !== null) {
+      totalEtaS += seg.etaS;
+      totalDistM += seg.distM;
+    }
+  }
+
+  return {
+    waypoints: simplified,
+    totalEtaS,
+    totalDistM,
+    pathFound: true,
+    expansions,
+    usedWasm: false,
+  };
+}
+

@@ -37,6 +37,8 @@ const isTauriRuntime =
       (window.location.hostname === 'tauri.localhost' ||
         window.location.hostname.endsWith('.tauri.localhost'))));
 
+const isViteDev = Boolean(import.meta.env?.DEV);
+
 if (
   typeof window !== 'undefined' &&
   typeof navigator !== 'undefined' &&
@@ -45,9 +47,37 @@ if (
   (window.location.protocol === 'http:' || window.location.protocol === 'https:') &&
   !(typeof navigator.userAgent === 'string' && navigator.userAgent.includes('Electron'))
 ) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
-  });
+  if (!isViteDev) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
+    });
+  } else {
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) => Promise.all(regs.map((reg) => reg.unregister())))
+      .then(() => {
+        if ('caches' in window) {
+          return caches
+            .keys()
+            .then((keys) =>
+              Promise.all(
+                keys
+                  .filter((k) => k.startsWith('xband-twin-offline-') || k.startsWith('stratos-xband-offline-'))
+                  .map((k) => caches.delete(k))
+              )
+            );
+        }
+        return undefined;
+      })
+      .then(() => {
+        if (hadController && !sessionStorage.getItem('stratos_dev_sw_purged')) {
+          sessionStorage.setItem('stratos_dev_sw_purged', '1');
+          window.location.reload();
+        }
+      })
+      .catch(() => {});
+  }
 }
 
 window.tbOpen = false;
@@ -59,6 +89,7 @@ const worker = new Worker(new URL("./worker/simWorker.ts", import.meta.url), {
 
 /* Shared state, engines, canvas contexts, DOM utilities, and action registry */
 const ctx = createAppContext(worker);
+ctx.state.tbRegionShape = 'polygon';
 
 /* Keep the original radar stage mounted for the lifetime of the application */
 const persistentMapMount = $('persistent-map-mount');

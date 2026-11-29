@@ -27,6 +27,7 @@ import {
   getAirGapOfflineOnly,
   isExternalHttpUrl,
 } from '../ui/worldTileLayer.ts';
+import { normalizeHeadingDeg, resolveAcnHeadingDeg } from '../ui/tacticalCompassWidget.ts';
 
 export function initMapLibreController(ctx: AppContext): void {
   const { state, engines, dom, actions } = ctx;
@@ -147,6 +148,10 @@ export function initMapLibreController(ctx: AppContext): void {
       Math.max(-180, Math.min(180, (((centerCoord[0] + 180) % 360) + 360) % 360 - 180)),
       Math.max(-80, Math.min(80, centerCoord[1])),
     ];
+    if (resetOrientation) {
+      state.radarBearingDeg = 0;
+    }
+    const targetBearing = resetOrientation ? 0 : normalizeHeadingDeg(state.radarBearingDeg);
     if (state.currentRadarRangeM >= 2500000) {
       const scale = (limitingSpan * 0.5) / state.currentRadarRangeM;
       const spanLonDeg = Math.max(1, cw / scale / METERS_PER_DEG_LON);
@@ -155,7 +160,8 @@ export function initMapLibreController(ctx: AppContext): void {
         center: clampedCenter,
         zoom,
         duration,
-        ...(resetOrientation ? { bearing: 0, pitch: 0 } : {}),
+        bearing: targetBearing,
+        ...(resetOrientation ? { pitch: 0 } : {}),
       };
       if (duration <= 0) {
         try {
@@ -166,6 +172,7 @@ export function initMapLibreController(ctx: AppContext): void {
       } else {
         map.easeTo(camOpts);
       }
+      actions.syncCompassWidget?.();
       return;
     }
     const padH = Math.max(8, (cw - limitingSpan) / 2);
@@ -184,7 +191,8 @@ export function initMapLibreController(ctx: AppContext): void {
       padding: { top: padV, bottom: padV, left: padH, right: padH },
       duration,
       maxZoom: 22,
-      ...(resetOrientation ? { bearing: 0, pitch: 0 } : {}),
+      bearing: targetBearing,
+      ...(resetOrientation ? { pitch: 0 } : {}),
     };
     if (duration <= 0) {
       try {
@@ -195,11 +203,15 @@ export function initMapLibreController(ctx: AppContext): void {
     } else {
       map.fitBounds([sw, ne], fitOpts);
     }
+    actions.syncCompassWidget?.();
   }
 
   function easeMapLibreToLocalCenter(xM: number, yM: number, duration = 250, resetOrientation = false): void {
     const map = state.mapLibreInstance;
     if (!map || !state.mapLibreInitialized || !Number.isFinite(xM) || !Number.isFinite(yM)) return;
+    if (resetOrientation) {
+      state.radarBearingDeg = 0;
+    }
     const token = beginMapLibreCameraSync(duration);
     const easeOpts = {
       center: mapLibreCoordinate(xM, yM),
@@ -215,6 +227,7 @@ export function initMapLibreController(ctx: AppContext): void {
     } else {
       map.easeTo(easeOpts);
     }
+    actions.syncCompassWidget?.();
   }
 
   function syncRadarStateFromMapLibreCamera(): void {
@@ -229,6 +242,10 @@ export function initMapLibreController(ctx: AppContext): void {
       state.panOffsetX_m = localCenter.xM;
       state.panOffsetY_m = localCenter.yM;
     }
+    const bearing = map.getBearing();
+    if (typeof bearing === 'number' && Number.isFinite(bearing)) {
+      state.radarBearingDeg = normalizeHeadingDeg(bearing);
+    }
     const container = map.getContainer();
     const cw = container?.clientWidth || 600;
     const ch = container?.clientHeight || 500;
@@ -236,10 +253,7 @@ export function initMapLibreController(ctx: AppContext): void {
     if (cw >= 100 && ch >= 100 && halfSpanPx > 10) {
       const leftGeo = map.unproject([cw / 2 - halfSpanPx, ch / 2]);
       const rightGeo = map.unproject([cw / 2 + halfSpanPx, ch / 2]);
-      const deltaLon = Math.abs(rightGeo.lng - leftGeo.lng);
-      const cosLat = Math.max(0.1, Math.cos((clampedLat * Math.PI) / 180));
-      const mPerDegLonAtLat = 111320.0 * cosLat;
-      const estRangeM = (deltaLon * mPerDegLonAtLat) / 2;
+      const estRangeM = geographicDistanceM(leftGeo, rightGeo) * 0.5;
       if (Number.isFinite(estRangeM) && estRangeM > 0) {
         state.currentRadarRangeM = Math.max(MIN_RADAR_RANGE_M, Math.min(getMaxRadarRangeM(), estRangeM));
         syncRangeButtonHighlights(state.currentRadarRangeM);
@@ -247,6 +261,7 @@ export function initMapLibreController(ctx: AppContext): void {
       }
     }
     actions.syncZoomHudReadout?.();
+    actions.syncCompassWidget?.();
   }
 
   function mapLibreCoordinate(xM: number, yM: number): [number, number] {
@@ -1031,7 +1046,12 @@ export function initMapLibreController(ctx: AppContext): void {
     const vz = Number(histSnap ? histSnap.acn.velZ : liveAcn?.vel_z ?? 0);
     const acnAltM = Number(histSnap ? histSnap.acn.altitudeMslM : liveAcn?.altitude_msl_m ?? 5000);
     const acnAglM = Number(histSnap ? histSnap.acn.altitudeAglM : liveAcn?.altitude_agl_m);
-    const headingDeg = Number.isFinite(headingRad) ? (((headingRad * 180) / Math.PI) % 360 + 360) % 360 : 0;
+    const headingDeg = resolveAcnHeadingDeg({
+      velX: vx,
+      velY: vy,
+      acnHeadingDeg: histSnap?.acn_heading_deg ?? state.latestTelemetry?.acn_heading_deg,
+      headingRad,
+    });
     const isClamped = Boolean(histSnap ? histSnap.acn.isTerrainClamped : liveAcn?.is_terrain_clamped);
 
     let acnText = 'ACN-1';
@@ -1115,12 +1135,7 @@ export function initMapLibreController(ctx: AppContext): void {
         ]
       : [];
 
-    const acnHdg =
-      histSnap && histSnap.acn_heading_deg !== undefined
-        ? histSnap.acn_heading_deg
-        : state.latestTelemetry && state.latestTelemetry.acn_heading_deg !== undefined
-          ? state.latestTelemetry.acn_heading_deg
-          : headingDeg;
+    const acnHdg = headingDeg;
 
     const acnSectorFeatures: Array<Record<string, unknown>> = [];
     const rayLenM = 8000;
@@ -1279,6 +1294,19 @@ export function initMapLibreController(ctx: AppContext): void {
         };
       })
       .filter(Boolean);
+    if (
+      state.tbActiveRegionShape &&
+      state.tbActiveRegionShape.points.length >= 3 &&
+      state.tbSelectedRegionId === null
+    ) {
+      const coords = state.tbActiveRegionShape.points.map(pt => mapLibreCoordinate(pt.x, pt.y));
+      coords.push(coords[0]);
+      regionFeatures.push({
+        type: 'Feature',
+        geometry: { type: 'Polygon', coordinates: [coords] },
+        properties: { color: '#f59e0b', visible: 1 },
+      });
+    }
 
     const committedObstacles = obstacleEditor.committed || [];
     const draftObstacles = obstacleEditor.draft || [];
@@ -1330,7 +1358,7 @@ export function initMapLibreController(ctx: AppContext): void {
     const rfGeoJson = buildRfOverlayGeoJson(rfOverlay, mapLibreCoordinate, {
       showLos: visRfLos,
       showFresnel: visRfFresnel,
-      showObstructions: visRfObstructions,
+      showObstructions: visRfObstructions || visRfLos || visRfFresnel,
       fresnelOpacity: mapLayerRegistry.getLayerOpacity('rf.fresnelZone'),
     });
 
@@ -1660,6 +1688,22 @@ export function initMapLibreController(ctx: AppContext): void {
         });
         map.on('zoom', () => {
           if (state.terrainMapMode === 'maplibre') actions.syncZoomHudReadout?.();
+        });
+        map.on('rotate', () => {
+          if (state.terrainMapMode === 'maplibre') {
+            const b = map.getBearing();
+            if (typeof b === 'number' && Number.isFinite(b)) {
+              state.radarBearingDeg = normalizeHeadingDeg(b);
+            }
+            actions.syncCompassWidget?.();
+            actions.drawRadar();
+          }
+        });
+        map.on('pitch', () => {
+          if (state.terrainMapMode === 'maplibre') {
+            actions.syncCompassWidget?.();
+            actions.drawRadar();
+          }
         });
         map.on('move', () => {
           if (state.terrainMapMode === 'maplibre') {
@@ -2803,6 +2847,7 @@ export function initMapLibreController(ctx: AppContext): void {
         updateMapLibreOverlay();
         applyMapLibreLayerState();
         syncMapLibreCameraFromRadarState(0);
+        actions.syncCompassWidget?.();
         actions.drawRadar();
       });
       actions.markUiDirtyAndWake();
@@ -2820,9 +2865,11 @@ export function initMapLibreController(ctx: AppContext): void {
         radar.style.zIndex = '';
       }
       actions.markUiDirtyAndWake();
+      actions.syncCompassWidget?.();
       actions.drawRadar();
     }
     actions.syncZoomHudReadout?.();
+    actions.syncCompassWidget?.();
   }
 
   async function applyActivePmtilesToMapLibre(): Promise<void> {

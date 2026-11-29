@@ -24,6 +24,12 @@ import {
 } from './terrainToolboxCharts';
 import { buildNodeAddCommand } from './nodeInventory';
 import { shouldDeferSelectMutation } from './controllers/telemetryDomUpdaters';
+import {
+  computePolygonAreaKm2 as computeShapeAreaKm2,
+  formatRegionHudSummary,
+  getRegionResizeHandles,
+  type ActiveAoRegionShape,
+} from '../core/aoShapeGeometry';
 
 export interface ProbeHeatmapConfig {
   readonly enabled: boolean;
@@ -1147,18 +1153,27 @@ export function renderQgisAoSwathOverlay(
 ): void {
   const active = tbState?.activeMode === 'region' || tbState?.toolMode === 'region';
   const box = tbState?.aoSwathBox ?? null;
+  const activeShape: ActiveAoRegionShape | null =
+    tbState?.activeRegionShape &&
+    Array.isArray(tbState.activeRegionShape.points) &&
+    tbState.activeRegionShape.points.length >= 3
+      ? (tbState.activeRegionShape as ActiveAoRegionShape)
+      : null;
   const draft = Array.isArray(tbState?.terrainRegionDraft) ? tbState.terrainRegionDraft : [];
   const regions = Array.isArray(tbState?.terrainRegions) ? tbState.terrainRegions : [];
+  const selectedRegionId = tbState?.selectedRegionId ?? null;
 
   ctx.save();
 
+  // Render non-active saved regions softly (skip currently selected region if activeShape renders it)
   if (active && regions.length > 0) {
     for (const reg of regions) {
       if (!reg?.visible || !Array.isArray(reg.points) || reg.points.length < 3) continue;
+      if (activeShape && selectedRegionId !== null && reg.id === selectedRegionId) continue;
       const pts = reg.points.map((p: any) => project(Number(p.xM ?? p.x ?? 0), Number(p.yM ?? p.y ?? 0)));
       ctx.fillStyle = 'rgba(245, 158, 11, 0.08)';
-      ctx.strokeStyle = 'rgba(245, 158, 11, 0.65)';
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.55)';
+      ctx.lineWidth = 1.4;
       ctx.beginPath();
       ctx.moveTo(pts[0].x, pts[0].y);
       for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
@@ -1168,7 +1183,8 @@ export function renderQgisAoSwathOverlay(
     }
   }
 
-  if (draft.length > 0) {
+  // In-progress free-polygon draft polyline
+  if (draft.length > 0 && !activeShape) {
     const pts = draft.map((p: any) => project(Number(p.xM ?? p.x ?? 0), Number(p.yM ?? p.y ?? 0)));
     ctx.strokeStyle = '#fbbf24';
     ctx.lineWidth = 1.8;
@@ -1183,92 +1199,169 @@ export function renderQgisAoSwathOverlay(
     }
   }
 
-  if (!box || !active) {
+  if (!active || (!activeShape && !box)) {
     ctx.restore();
     return;
   }
 
-  const dims = computeAoSwathEdgeDimensions(box);
-  const pNW = project(dims.minX, dims.maxY);
-  const pNE = project(dims.maxX, dims.maxY);
-  const pSE = project(dims.maxX, dims.minY);
-  const pSW = project(dims.minX, dims.minY);
-
   const report = tbState?.aoSwathReport;
-  if (report && Array.isArray(report.cells) && report.cells.length > 0) {
-    const gridN = Math.max(1, Math.round(Math.sqrt(report.cells.length)));
-    const cellW = (dims.maxX - dims.minX) / gridN;
-    const cellH = (dims.maxY - dims.minY) / gridN;
 
-    for (const cell of report.cells) {
-      const cx = Number(cell.xM ?? 0);
-      const cy = Number(cell.yM ?? 0);
-      const tl = project(cx - cellW * 0.5, cy + cellH * 0.5);
-      const br = project(cx + cellW * 0.5, cy - cellH * 0.5);
-      const rw = br.x - tl.x;
-      const rh = br.y - tl.y;
-      if (Math.abs(rw) < 1 || Math.abs(rh) < 1) continue;
+  // Helper to draw rotation-aware 4-corner projected cells
+  const drawProjectedHeatmapCells = (cells: readonly any[]): void => {
+    for (const cell of cells) {
+      const cMinX = Number(cell.minX);
+      const cMaxX = Number(cell.maxX);
+      const cMinY = Number(cell.minY);
+      const cMaxY = Number(cell.maxY);
+      if (![cMinX, cMaxX, cMinY, cMaxY].every(Number.isFinite)) continue;
+      const q0 = project(cMinX, cMaxY);
+      const q1 = project(cMaxX, cMaxY);
+      const q2 = project(cMaxX, cMinY);
+      const q3 = project(cMinX, cMinY);
 
-      const isLos = Boolean(cell.isLos);
+      const isLos = Boolean(cell.isLos ?? cell.isLineOfSight);
       const sinr = Number(cell.sinrDb ?? -10);
       if (!isLos) {
-        ctx.fillStyle = 'rgba(239, 68, 68, 0.26)';
+        ctx.fillStyle = 'rgba(239, 68, 68, 0.28)';
       } else if (sinr >= 10) {
-        ctx.fillStyle = 'rgba(52, 211, 153, 0.24)';
+        ctx.fillStyle = 'rgba(52, 211, 153, 0.25)';
       } else {
-        ctx.fillStyle = 'rgba(245, 158, 11, 0.24)';
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.25)';
       }
-      ctx.fillRect(tl.x, tl.y, rw, rh);
+      ctx.beginPath();
+      ctx.moveTo(q0.x, q0.y);
+      ctx.lineTo(q1.x, q1.y);
+      ctx.lineTo(q2.x, q2.y);
+      ctx.lineTo(q3.x, q3.y);
+      ctx.closePath();
+      ctx.fill();
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.09)';
       ctx.lineWidth = 0.6;
-      ctx.strokeRect(tl.x, tl.y, rw, rh);
+      ctx.stroke();
     }
-  } else {
-    ctx.fillStyle = 'rgba(245, 158, 11, 0.08)';
+  };
+
+  if (activeShape) {
+    // True-shape rendering (Circle, Hexagon, Rectangle, or Free Polygon) — NEVER draw an outer bounding rectangle!
+    const screenPts = activeShape.points.map(p => project(p.x, p.y));
+    const traceShapePath = (): void => {
+      ctx.beginPath();
+      ctx.moveTo(screenPts[0].x, screenPts[0].y);
+      for (let i = 1; i < screenPts.length; i++) {
+        ctx.lineTo(screenPts[i].x, screenPts[i].y);
+      }
+      ctx.closePath();
+    };
+
+    // 1. Shape-clipped heatmap cells (or subtle translucent fill)
+    ctx.save();
+    traceShapePath();
+    ctx.clip();
+    if (report && Array.isArray(report.cells) && report.cells.length > 0) {
+      drawProjectedHeatmapCells(report.cells);
+    } else {
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.11)';
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 2. True shape perimeter stroke (no bounding box!)
+    ctx.strokeStyle = '#f59e0b';
+    ctx.lineWidth = 2;
+    traceShapePath();
+    ctx.stroke();
+
+    // 3. Subtle center move crosshair cue
+    const centerPt = project(activeShape.centerX, activeShape.centerY);
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.72)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(centerPt.x - 5, centerPt.y);
+    ctx.lineTo(centerPt.x + 5, centerPt.y);
+    ctx.moveTo(centerPt.x, centerPt.y - 5);
+    ctx.lineTo(centerPt.x, centerPt.y + 5);
+    ctx.stroke();
+
+    // 4. Interactive shape-specific resize grips
+    const handles = getRegionResizeHandles(activeShape);
+    for (const h of handles) {
+      const hp = project(h.x, h.y);
+      drawCadGripSquare(ctx, hp.x, hp.y, 9, '#f59e0b');
+    }
+
+    // 5. Floating HUD summary positioned above the topmost screen point of the shape
+    let topX = centerPt.x;
+    let topY = Infinity;
+    for (const sp of screenPts) {
+      if (sp.y < topY) {
+        topY = sp.y;
+        topX = sp.x;
+      }
+    }
+    const areaKm2 = Number.isFinite(report?.areaKm2)
+      ? Number(report.areaKm2)
+      : computeShapeAreaKm2(activeShape.points);
+    const hudLabel = formatRegionHudSummary(activeShape, areaKm2, report?.losCoveragePct);
+    drawHudTag(ctx, (topX + centerPt.x) * 0.5, topY - 22, hudLabel, {
+      align: 'center',
+      borderColor: 'rgba(245, 158, 11, 0.75)',
+      textColor: '#fef3c7',
+      fontSize: 9.5,
+    });
+  } else if (box) {
+    // Legacy rectangle-only fallback (when called without activeRegionShape)
+    const dims = computeAoSwathEdgeDimensions(box);
+    const pNW = project(dims.minX, dims.maxY);
+    const pNE = project(dims.maxX, dims.maxY);
+    const pSE = project(dims.maxX, dims.minY);
+    const pSW = project(dims.minX, dims.minY);
+
+    if (report && Array.isArray(report.cells) && report.cells.length > 0) {
+      drawProjectedHeatmapCells(report.cells);
+    } else {
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.08)';
+      ctx.beginPath();
+      ctx.moveTo(pNW.x, pNW.y);
+      ctx.lineTo(pNE.x, pNE.y);
+      ctx.lineTo(pSE.x, pSE.y);
+      ctx.lineTo(pSW.x, pSW.y);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    ctx.strokeStyle = '#f59e0b';
+    ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(pNW.x, pNW.y);
     ctx.lineTo(pNE.x, pNE.y);
     ctx.lineTo(pSE.x, pSE.y);
     ctx.lineTo(pSW.x, pSW.y);
     ctx.closePath();
-    ctx.fill();
-  }
+    ctx.stroke();
 
-  // Outer Pix4D/QGIS CAD Frame
-  ctx.strokeStyle = '#f59e0b';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(pNW.x, pNW.y);
-  ctx.lineTo(pNE.x, pNE.y);
-  ctx.lineTo(pSE.x, pSE.y);
-  ctx.lineTo(pSW.x, pSW.y);
-  ctx.closePath();
-  ctx.stroke();
+    for (const c of [pNW, pNE, pSE, pSW]) {
+      drawCadGripSquare(ctx, c.x, c.y, 9, '#f59e0b');
+    }
 
-  // Interactive Corner Resize Grips
-  for (const c of [pNW, pNE, pSE, pSW]) {
-    drawCadGripSquare(ctx, c.x, c.y, 9, '#f59e0b');
-  }
-
-  // Top Edge Dimension + LOS% Banner AND Left Edge Height Tag
-  const topMidX = (pNW.x + pNE.x) * 0.5;
-  const topMidY = (pNW.y + pNE.y) * 0.5 - 24;
-  const losPct = Number.isFinite(report?.losCoveragePct) ? ` · ${Math.round(report.losCoveragePct)}% LOS` : '';
-  drawHudTag(ctx, topMidX, topMidY, `AO ${dims.widthKm.toFixed(1)}×${dims.heightKm.toFixed(1)} km (${dims.areaKm2.toFixed(1)} km²)${losPct}`, {
-    align: 'center',
-    borderColor: 'rgba(245, 158, 11, 0.75)',
-    textColor: '#fef3c7',
-    fontSize: 9.5,
-  });
-
-  const leftHeightPx = Math.abs(pSW.y - pNW.y);
-  if (leftHeightPx >= 52) {
-    drawHudTag(ctx, pNW.x - 10, (pNW.y + pSW.y) * 0.5, `${dims.heightKm.toFixed(1)} km`, {
-      align: 'right',
-      borderColor: 'rgba(245, 158, 11, 0.5)',
-      textColor: '#fde68a',
-      fontSize: 8.5,
+    const topMidX = (pNW.x + pNE.x) * 0.5;
+    const topMidY = (pNW.y + pNE.y) * 0.5 - 24;
+    const losPct = Number.isFinite(report?.losCoveragePct) ? ` · ${Math.round(report.losCoveragePct)}% LOS` : '';
+    drawHudTag(ctx, topMidX, topMidY, `AO ${dims.widthKm.toFixed(1)}×${dims.heightKm.toFixed(1)} km (${dims.areaKm2.toFixed(1)} km²)${losPct}`, {
+      align: 'center',
+      borderColor: 'rgba(245, 158, 11, 0.75)',
+      textColor: '#fef3c7',
+      fontSize: 9.5,
     });
+
+    const leftHeightPx = Math.abs(pSW.y - pNW.y);
+    if (leftHeightPx >= 52) {
+      drawHudTag(ctx, pNW.x - 10, (pNW.y + pSW.y) * 0.5, `${dims.heightKm.toFixed(1)} km`, {
+        align: 'right',
+        borderColor: 'rgba(245, 158, 11, 0.5)',
+        textColor: '#fde68a',
+        fontSize: 8.5,
+      });
+    }
   }
 
   // Summit Peak Marker ▲ inside AO

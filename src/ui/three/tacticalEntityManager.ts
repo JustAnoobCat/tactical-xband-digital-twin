@@ -420,11 +420,19 @@ export class TacticalEntityManager {
   private trajectoryGeo!: THREE.BufferGeometry;
   private trajectoryMaxPoints: number = 256;
 
-  // Ground Nodes (16 items)
+  // Ground Nodes (16 initial, scales up to MAX_ACTIVE_GROUND_NODES = 128 via InstancedMesh)
   private nodeItems: GroundNodeItem[] = [];
   private mcpShelterGeo!: THREE.BoxGeometry;
   private mcpDishGeo!: THREE.SphereGeometry;
   private soldierTripodGeo!: THREE.ConeGeometry;
+  private groundNodesInstancedMesh!: THREE.InstancedMesh;
+  private readonly instanceIndexToNodeId = new Int32Array(MAX_ACTIVE_GROUND_NODES).fill(-1);
+  private activeInstancedGroundCount: number = 0;
+  private readonly instMatrixScratch = new THREE.Matrix4();
+  private readonly instPosScratch = new THREE.Vector3();
+  private readonly instQuatScratch = new THREE.Quaternion();
+  private readonly instScaleScratch = new THREE.Vector3(1, 1, 1);
+  private readonly instColorScratch = new THREE.Color();
 
   // Communication Links (16 links)
   private linkLines: THREE.Line[] = [];
@@ -792,7 +800,7 @@ export class TacticalEntityManager {
     this.mcpDishGeo.rotateX(-Math.PI / 2);
     this.mcpDishGeo.translate(0, 0, pMcp.shelterHeightM * 0.8);
 
-    // 2. Shared Soldier 1x Physical Geometry
+    // 2. Shared Soldier 1x Physical Geometry & Single-Draw-Call InstancedMesh (up to 128 ground nodes)
     this.soldierTripodGeo = new THREE.ConeGeometry(
       pSol.tripodBaseRadiusM,
       pSol.mastHeightM,
@@ -800,6 +808,22 @@ export class TacticalEntityManager {
     );
     this.soldierTripodGeo.rotateX(Math.PI / 2);
     this.soldierTripodGeo.translate(0, 0, pSol.mastHeightM * 0.5);
+
+    const instancedBeaconMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.35,
+      metalness: 0.55,
+    });
+    this.groundNodesInstancedMesh = new THREE.InstancedMesh(
+      this.soldierTripodGeo,
+      instancedBeaconMat,
+      MAX_ACTIVE_GROUND_NODES
+    );
+    this.groundNodesInstancedMesh.name = 'groundNodesInstancedBeacons';
+    this.groundNodesInstancedMesh.count = 0;
+    this.groundNodesInstancedMesh.frustumCulled = false;
+    this.groundNodesInstancedMesh.userData = { isGroundNodesInstancedMesh: true };
+    this.rootGroup.add(this.groundNodesInstancedMesh);
 
     const mcpShelterGeo = this.mcpShelterGeo;
     const mcpDishGeo = this.mcpDishGeo;
@@ -839,6 +863,11 @@ export class TacticalEntityManager {
         : new THREE.Mesh(soldierTripodGeo, nodeMat);
       markerMesh.name = `nodeMesh_${i}`;
       markerMesh.userData = { nodeId: i };
+      // Non-MCP ground beacons are rendered via the single-draw-call InstancedMesh;
+      // keep markerMesh metadata & geometry intact on visualGroup without issuing per-node draw calls.
+      if (!isMcp) {
+        markerMesh.visible = false;
+      }
       visualGroup.add(markerMesh);
 
       if (isMcp) {
@@ -949,6 +978,7 @@ export class TacticalEntityManager {
         status: 'CONNECTED',
       });
     }
+    this.syncGroundNodesInstancedMesh();
   }
 
   /**
@@ -1063,6 +1093,9 @@ export class TacticalEntityManager {
       : new THREE.Mesh(soldierTripodGeo, nodeMat);
     markerMesh.name = `nodeMesh_${nodeId}`;
     markerMesh.userData = { nodeId };
+    if (!isMcp) {
+      markerMesh.visible = false;
+    }
     visualGroup.add(markerMesh);
 
     if (isMcp) {
@@ -1559,6 +1592,9 @@ export class TacticalEntityManager {
           linkLine.material = targetMat;
         }
       }
+
+      // Sync single-draw-call InstancedMesh for all active non-MCP ground nodes (zero allocations)
+      this.syncGroundNodesInstancedMesh();
     }
 
     // 4. Update Verified Bulk Transfer Packet Animation
@@ -2203,7 +2239,87 @@ export class TacticalEntityManager {
       }
     }
 
+    // 3. InstancedMesh ground beacons (exact instanceId -> nodeId raycast picking)
+    if (
+      this.groundNodesInstancedMesh &&
+      this.groundNodesInstancedMesh.visible &&
+      this.activeInstancedGroundCount > 0 &&
+      isObjectVisibleInHierarchy(this.groundNodesInstancedMesh)
+    ) {
+      targets.push(this.groundNodesInstancedMesh);
+    }
+
     return targets;
+  }
+
+  /**
+   * Synchronizes all active mapped non-MCP ground nodes into the single-draw-call InstancedMesh.
+   * Zero per-frame heap allocations in steady state.
+   */
+  public syncGroundNodesInstancedMesh(): void {
+    if (!this.groundNodesInstancedMesh) return;
+    let instIdx = 0;
+    for (let i = 0; i < this.nodeItems.length && instIdx < MAX_ACTIVE_GROUND_NODES; i++) {
+      const item = this.nodeItems[i];
+      if (item.isMcp || !item.group.visible || !item.isMapped) {
+        continue;
+      }
+      this.instPosScratch.copy(item.group.position);
+      this.instQuatScratch.copy(item.group.quaternion);
+      this.instScaleScratch.copy(item.visualGroup.scale);
+      this.instMatrixScratch.compose(this.instPosScratch, this.instQuatScratch, this.instScaleScratch);
+      this.groundNodesInstancedMesh.setMatrixAt(instIdx, this.instMatrixScratch);
+
+      if (item.markerMesh.material instanceof THREE.MeshStandardMaterial) {
+        this.instColorScratch.copy(item.markerMesh.material.color);
+      } else {
+        this.instColorScratch.setHex(0x52b788);
+      }
+      this.groundNodesInstancedMesh.setColorAt(instIdx, this.instColorScratch);
+      this.instanceIndexToNodeId[instIdx] = item.nodeId;
+      instIdx++;
+    }
+    this.activeInstancedGroundCount = instIdx;
+    this.groundNodesInstancedMesh.count = instIdx;
+    this.groundNodesInstancedMesh.instanceMatrix.needsUpdate = true;
+    if (this.groundNodesInstancedMesh.instanceColor) {
+      this.groundNodesInstancedMesh.instanceColor.needsUpdate = true;
+    }
+    this.groundNodesInstancedMesh.computeBoundingSphere();
+    this.groundNodesInstancedMesh.updateWorldMatrix(true, false);
+  }
+
+  public getGroundNodesInstancedMesh(): THREE.InstancedMesh {
+    return this.groundNodesInstancedMesh;
+  }
+
+  public getNodeIdFromInstanceId(instanceId: number): number | null {
+    if (!Number.isInteger(instanceId) || instanceId < 0 || instanceId >= this.activeInstancedGroundCount) {
+      return null;
+    }
+    const id = this.instanceIndexToNodeId[instanceId];
+    return id >= 0 ? id : null;
+  }
+
+  /**
+   * Resolves a Three.js raycast intersection to an authoritative nodeId (-1 for ACN, >=0 for ground node).
+   * Supports both individual sprites/meshes and InstancedMesh (hit.instanceId -> nodeId).
+   */
+  public resolveNodeIdFromHit(hit: THREE.Intersection): number | null {
+    if (!hit || !hit.object) return null;
+    if (hit.object === this.groundNodesInstancedMesh) {
+      if (typeof hit.instanceId === 'number') {
+        return this.getNodeIdFromInstanceId(hit.instanceId);
+      }
+      return null;
+    }
+    if (hit.object.userData?.isAcn === true || hit.object.userData?.nodeId === -1) {
+      return -1;
+    }
+    if (typeof hit.object.userData?.nodeId === 'number') {
+      return hit.object.userData.nodeId;
+    }
+    return null;
   }
 
   /**
@@ -2307,6 +2423,9 @@ export class TacticalEntityManager {
     }
     if (visibility.groundNodes !== undefined) {
       this.groundNodesGroup.visible = visibility.groundNodes;
+      if (this.groundNodesInstancedMesh) {
+        this.groundNodesInstancedMesh.visible = visibility.groundNodes;
+      }
     }
     if (visibility.trajectory !== undefined) {
       this.trajectoryGroup.visible = visibility.trajectory;
@@ -2390,6 +2509,9 @@ export class TacticalEntityManager {
     }
 
     // Dispose all collected GPU resources
+    if (this.groundNodesInstancedMesh) {
+      this.groundNodesInstancedMesh.dispose();
+    }
     for (const geo of geometries) {
       geo.dispose();
     }

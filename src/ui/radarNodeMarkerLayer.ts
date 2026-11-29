@@ -35,6 +35,7 @@ export interface RadarCameraSignature {
   readonly rangeM: number;
   readonly panX: number;
   readonly panY: number;
+  readonly bearingDeg?: number;
 }
 
 export interface RadarNodeTelemetryLike {
@@ -72,6 +73,7 @@ export interface RadarMarkerProjection {
   readonly selected: boolean;
   readonly label: string;
   readonly snrDb?: number | null;
+  readonly colorHex?: string | null;
 }
 
 export interface RadarMarkerMotionDelta {
@@ -193,7 +195,8 @@ export function didRadarCameraChange(
     Math.abs(prev.height - next.height) > CAMERA_EPSILON ||
     Math.abs(prev.rangeM - next.rangeM) > CAMERA_EPSILON ||
     Math.abs(prev.panX - next.panX) > CAMERA_EPSILON ||
-    Math.abs(prev.panY - next.panY) > CAMERA_EPSILON
+    Math.abs(prev.panY - next.panY) > CAMERA_EPSILON ||
+    Math.abs((prev.bearingDeg ?? 0) - (next.bearingDeg ?? 0)) > CAMERA_EPSILON
   );
 }
 
@@ -260,9 +263,41 @@ interface ActiveMarkerRecord {
   status: RadarMarkerVisualStatus;
   selected: boolean;
   label: string;
+  colorHex: string | null;
   pulseAnim: Animation | null;
   dotAnim: Animation | null;
   reticleAnim: Animation | null;
+}
+
+const VALID_HEX_COLOR_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+
+function normalizeCustomColorHex(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return VALID_HEX_COLOR_RE.test(trimmed) ? trimmed.toLowerCase() : null;
+}
+
+function applyCustomColorToRoot(root: HTMLElement, colorHex: string | null): void {
+  if (colorHex) {
+    if (typeof root.style?.setProperty === 'function') {
+      root.style.setProperty('--marker-custom-color', colorHex);
+    } else if (root.style) {
+      (root.style as unknown as Record<string, string>)['--marker-custom-color'] = colorHex;
+    }
+    if (typeof root.setAttribute === 'function') {
+      root.setAttribute('data-custom-color', 'true');
+    }
+  } else {
+    if (typeof root.style?.removeProperty === 'function') {
+      root.style.removeProperty('--marker-custom-color');
+    } else if (root.style) {
+      delete (root.style as unknown as Record<string, string>)['--marker-custom-color'];
+      (root.style as unknown as Record<string, string>)['--marker-custom-color'] = '';
+    }
+    if (typeof root.removeAttribute === 'function') {
+      root.removeAttribute('data-custom-color');
+    }
+  }
 }
 
 function defaultPrefersReducedMotion(): boolean {
@@ -333,12 +368,14 @@ export function createRadarNodeMarkerLayer(
   };
 
   const createMarkerDom = (marker: RadarMarkerProjection, reducedMotion: boolean): ActiveMarkerRecord => {
+    const customColor = normalizeCustomColorHex(marker.colorHex);
     const root = doc.createElement('div');
     root.className = 'radar-node-marker';
     root.setAttribute('data-node-id', String(marker.nodeId));
     root.setAttribute('data-status', marker.status);
     root.setAttribute('data-selected', marker.selected ? 'true' : 'false');
     root.setAttribute('data-moving', 'false');
+    applyCustomColorToRoot(root, customColor);
     root.style.transform = `translate3d(${marker.x.toFixed(2)}px, ${marker.y.toFixed(2)}px, 0)`;
 
     const pulse = doc.createElement('span');
@@ -407,6 +444,7 @@ export function createRadarNodeMarkerLayer(
       status: marker.status,
       selected: marker.selected,
       label: marker.label,
+      colorHex: customColor,
       pulseAnim,
       dotAnim,
       reticleAnim,
@@ -515,6 +553,12 @@ export function createRadarNodeMarkerLayer(
       if (existing.label !== marker.label) {
         existing.label = marker.label;
         existing.tag.textContent = marker.label;
+      }
+
+      const nextColorHex = normalizeCustomColorHex(marker.colorHex);
+      if (existing.colorHex !== nextColorHex) {
+        existing.colorHex = nextColorHex;
+        applyCustomColorToRoot(existing.root, nextColorHex);
       }
     }
 

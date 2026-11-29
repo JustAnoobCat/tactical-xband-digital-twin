@@ -49,10 +49,15 @@ import {
 import { initMissionIoController } from '../ui/controllers/missionIoController.ts';
 import { initCommandPaletteController } from '../ui/controllers/commandPaletteController.ts';
 import { createDashboardAndAuthoringController } from '../ui/controllers/dashboardAndAuthoringController.ts';
-import { computeWebMercatorZoomLevel, formatZoomBadgeLabel } from '../ui/cartographyRenderer.ts';
+import {
+  computeWebMercatorZoomLevel,
+  formatZoomBadgeLabel,
+  computeNiceScaleBarLengthM,
+} from '../ui/cartographyRenderer.ts';
 import { getAirGapOfflineOnly } from '../ui/worldTileLayer.ts';
 import { BIOME_DEM_METADATA } from '../core/terrain.ts';
 import { shouldDeferSelectMutation } from '../ui/controllers/telemetryDomUpdaters.ts';
+import { getTheaterScenarioCardMeta } from '../ui/theaterScenarioMeta.ts';
 
 export function initDashboardRenderOrchestrator(ctx: AppContext) {
   const { state, engines, dom, actions } = ctx;
@@ -686,6 +691,20 @@ export function initDashboardRenderOrchestrator(ctx: AppContext) {
     ].filter(([, value]) => value !== null && value !== undefined);
     const lockHint = state.spatialLocked ? 'Scenario Locked' : 'Unlocked · Drag node on map';
     content.innerHTML = `<h3>${mapEscape(node.name || `Node ${node.node_id}`)} <span class="muted">#${node.node_id}</span></h3><div class="detail-sub">${mapEscape(isTimelineHist && histSnap ? `Historical #${histSnap.frameIndex}` : node.registration_state || 'Registration unavailable')} · ${mapEscape(nodeLinkLabel(node))} · ${mapEscape(lockHint)}</div><div class="detail-grid">${rows.map(([label, value]) => `<span>${mapEscape(label)}</span><span>${mapEscape(value)}</span>`).join('')}</div>`;
+    const activeColorHex =
+      typeof node.color_hex === 'string' && /^#[0-9a-fA-F]{6}$/.test(node.color_hex)
+        ? node.color_hex.toLowerCase()
+        : String(node.node_role || node.node_type || '').toLowerCase() === 'mcp'
+          ? '#f59e0b'
+          : '#38bdf8';
+    const nodeColorInput = $<HTMLInputElement>('map-node-color-input');
+    if (nodeColorInput && document.activeElement !== nodeColorInput) {
+      nodeColorInput.value = activeColorHex;
+    }
+    panel?.querySelectorAll<HTMLButtonElement>('[data-node-color-swatch]').forEach(btn => {
+      const sw = (btn.dataset.nodeColorSwatch || '').toLowerCase();
+      btn.classList.toggle('is-active', sw === activeColorHex);
+    });
     $('map-node-details')
       ?.querySelectorAll<HTMLButtonElement>('button')
       .forEach(button => {
@@ -2374,14 +2393,16 @@ export function initDashboardRenderOrchestrator(ctx: AppContext) {
   const DOM_UPDATE_INTERVAL_MS = 100; // 10 Hz cadence (100 ms interval)
 
   let lastZoomHudText = '';
+  let lastScaleLabelText = '';
+  let lastScaleWidthPx = -1;
   function syncZoomHudReadout(): void {
     const badge = $('radar-zoom-badge');
-    if (!badge) return;
     const originLat =
       state.mapController?.getOrigin()?.latDeg ??
       BIOME_DEM_METADATA[state.activeBiomeId]?.centerLatDeg ??
       34.5;
     let z = 0;
+    let metersPerPx = 200;
 
     if (state.stageViewMode === '3d') {
       const threeCtrl = state.threeController;
@@ -2399,40 +2420,73 @@ export function initDashboardRenderOrchestrator(ctx: AppContext) {
           threeCanvas?.parentElement?.clientHeight || threeCanvas?.clientHeight || 600
         );
         const visibleHeightM = Math.max(1, 2 * Math.max(10, distM) * Math.tan(fovRad * 0.5));
-        const mPerPx = visibleHeightM / vh;
-        z = computeWebMercatorZoomLevel(mPerPx, originLat);
+        metersPerPx = visibleHeightM / vh;
+        z = computeWebMercatorZoomLevel(metersPerPx, originLat);
       } else {
         const rangeM = Number.isFinite(state.currentRadarRangeM) ? state.currentRadarRangeM : 60000;
-        const mPerPx = rangeM / 282;
-        z = computeWebMercatorZoomLevel(mPerPx, originLat);
+        metersPerPx = rangeM / 282;
+        z = computeWebMercatorZoomLevel(metersPerPx, originLat);
       }
     } else if (state.terrainMapMode === 'maplibre') {
       const mapZoom = state.mapController?.getZoom();
       if (typeof mapZoom === 'number' && Number.isFinite(mapZoom)) {
         z = Math.max(0, Math.min(22, mapZoom));
+        const latRad = (Math.max(-85, Math.min(85, originLat)) * Math.PI) / 180;
+        metersPerPx = (156543.03392 * Math.cos(latRad)) / Math.pow(2, z);
       } else {
         const radarCanvas = $('radar-canvas');
         const rw = radarCanvas?.parentElement?.clientWidth || radarCanvas?.clientWidth || 800;
         const rh = radarCanvas?.parentElement?.clientHeight || radarCanvas?.clientHeight || 600;
         const geom = actions.getRadarGeometry(rw, rh);
-        z = computeWebMercatorZoomLevel(1 / Math.max(1e-6, geom.scale), originLat);
+        metersPerPx = 1 / Math.max(1e-6, geom.scale);
+        z = computeWebMercatorZoomLevel(metersPerPx, originLat);
       }
     } else {
       const radarCanvas = $('radar-canvas');
       const rw = radarCanvas?.parentElement?.clientWidth || radarCanvas?.clientWidth || 800;
       const rh = radarCanvas?.parentElement?.clientHeight || radarCanvas?.clientHeight || 600;
       const geom = actions.getRadarGeometry(rw, rh);
-      z = computeWebMercatorZoomLevel(1 / Math.max(1e-6, geom.scale), originLat);
+      metersPerPx = 1 / Math.max(1e-6, geom.scale);
+      z = computeWebMercatorZoomLevel(metersPerPx, originLat);
     }
 
-    const activeNativeMaxZoom =
-      state.activePmtilesSource?.maxZoom ??
-      actions.getRadarWorldTileLayer?.()?.getActiveNativeMaxZoom?.() ??
-      15;
-    const nextText = formatZoomBadgeLabel(z, activeNativeMaxZoom);
-    if (nextText !== lastZoomHudText) {
-      lastZoomHudText = nextText;
-      badge.textContent = nextText;
+    if (badge) {
+      const activeNativeMaxZoom =
+        state.activePmtilesSource?.maxZoom ??
+        actions.getRadarWorldTileLayer?.()?.getActiveNativeMaxZoom?.() ??
+        15;
+      const nextText = formatZoomBadgeLabel(z, activeNativeMaxZoom);
+      if (nextText !== lastZoomHudText) {
+        lastZoomHudText = nextText;
+        badge.textContent = nextText;
+      }
+    }
+
+    const scaleRail = $('map-scale-rail');
+    const scaleLabel = $('map-scale-label');
+    if (scaleRail && scaleLabel && Number.isFinite(metersPerPx) && metersPerPx > 0) {
+      const nice = computeNiceScaleBarLengthM(metersPerPx, 108);
+      const px = Math.max(24, Math.min(114, Math.round(nice.barWidthPx)));
+      if (px !== lastScaleWidthPx) {
+        lastScaleWidthPx = px;
+        scaleRail.style.width = `${px}px`;
+      }
+      if (nice.labelFull !== lastScaleLabelText) {
+        lastScaleLabelText = nice.labelFull;
+        scaleLabel.textContent = nice.labelFull;
+      }
+    }
+  }
+
+  function syncTheaterScenarioCard(): void {
+    const unloadBtn = $('btn-unload-custom-dem');
+    const hasCustomDem = Boolean(unloadBtn && !unloadBtn.hidden);
+    const meta = getTheaterScenarioCardMeta(state.activeBiomeId, hasCustomDem);
+    setText('mission-scenario-title', meta.title);
+    setText('mission-scenario-subtitle', meta.subtitle);
+    const runBtn = $('btn-run-kargil-scenario');
+    if (runBtn) {
+      runBtn.textContent = meta.buttonLabel;
     }
   }
 
@@ -2621,6 +2675,99 @@ export function initDashboardRenderOrchestrator(ctx: AppContext) {
 
     const hasSelected = Number.isInteger(state.selectedNodeId) && state.selectedNodeId >= 0;
     const selNode = hasSelected ? nodes.find(n => n.node_id === state.selectedNodeId) : null;
+
+    // Rich Mission Tab operational overview metrics (safe textContent only)
+    const schedLabel = String(frame.scheduler_mode || 'TAC_TAD').toUpperCase().includes('STATIC')
+      ? 'Static TDMA'
+      : 'Tac-TAD';
+    const simTimeS = Number(frame.sim_time_s ?? 0);
+    setText('hub-sim-time', `${simTimeS.toFixed(1)}s`);
+    setText('hub-sched-mode', schedLabel);
+    const biomeLabels: Record<string, string> = {
+      alpine_mountain: 'Alpine',
+      arid_desert: 'Desert',
+      open_plains: 'Plains',
+      tropical_jungle: 'Jungle',
+      maritime_littoral: 'Maritime',
+    };
+    setText('hub-biome-name', biomeLabels[state.activeBiomeId] || 'Alpine');
+    const rainLossDb = Number(frame.selected_link_budget?.rain_loss_db ?? 0);
+    const ewStatus = frame.jammer_enabled
+      ? 'Jammer ON'
+      : rainLossDb > 0.2
+        ? `Rain −${rainLossDb.toFixed(1)}dB`
+        : 'Clean';
+    setText('hub-env-status', ewStatus);
+
+    setText('hub-sched-util', `${(kpi.ul_utilization_pct ?? 0).toFixed(1)}%`);
+    const p50Bps = Number(frame.tac_p50_bps ?? kpi.tac_p50_bps ?? NaN);
+    const p95Bps = Number(frame.tac_p95_bps ?? kpi.tac_p95_bps ?? NaN);
+    setText('hub-sched-p50', Number.isFinite(p50Bps) && p50Bps > 0 ? `${(p50Bps / 1e6).toFixed(2)} Mb/s` : liveThruText);
+    setText('hub-sched-p95', Number.isFinite(p95Bps) && p95Bps > 0 ? `${(p95Bps / 1e6).toFixed(2)} Mb/s` : `${mult.toFixed(2)}×`);
+    setText('hub-sched-slots', `${Math.round(Number(frame.tdma_frame_config?.frameDurationMs ?? 20))} ms`);
+
+    const totalBacklogKb =
+      nodes.reduce((acc, n) => acc + (Number.isFinite(n.total_backlog_bytes) ? n.total_backlog_bytes : 0), 0) / 1024;
+    setText('hub-traffic-thru', liveThruText);
+    setText('hub-traffic-backlog', `${totalBacklogKb.toFixed(0)} KB`);
+    setText('hub-traffic-relay', frame.active_relay_enabled ? 'Active 2-Hop' : 'Direct LoS');
+
+    const selModcod =
+      (selNode as (NodeTelemetryItem & { modcod?: string; modcod_name?: string }) | null)?.modcod_name ||
+      (selNode as (NodeTelemetryItem & { modcod?: string }) | null)?.modcod ||
+      'DVB-S2X';
+    const selSecId = selNode?.active_sector_id;
+    setText('hub-rf-modcod', selModcod);
+    setText('hub-rf-sector', typeof selSecId === 'number' ? `Sector S${selSecId}` : '--');
+    setText(
+      'hub-rf-ew',
+      frame.jammer_enabled ? `Jammer · ${tallyBlocked} blk` : `${tallyBlocked} blocked`
+    );
+
+    const teamCount = collectTeamsFromNodes(nodes).length;
+    setText('hub-fleet-conn', String(tallyConnected));
+    setText('hub-fleet-deg', String(tallyDegraded));
+    setText('hub-fleet-blk', String(tallyBlocked + tallyOutage));
+    setText('hub-fleet-teams', String(teamCount));
+
+    const acnTel = frame.acn_telemetry;
+    const acnAlt = acnTel ? Math.round(acnTel.altitude_msl_m ?? acnTel.pos_z ?? 5000) : 5000;
+    const acnVx = Number((acnTel as { velocity?: readonly number[]; vel_x?: number } | undefined)?.velocity?.[0] ?? acnTel?.vel_x ?? 0);
+    const acnVy = Number((acnTel as { velocity?: readonly number[]; vel_y?: number } | undefined)?.velocity?.[1] ?? acnTel?.vel_y ?? 0);
+    const acnSpdNum =
+      acnTel && typeof acnTel.current_speed_mps === 'number' && Number.isFinite(acnTel.current_speed_mps)
+        ? acnTel.current_speed_mps
+        : Math.hypot(acnVx, acnVy);
+    const acnHdgDeg =
+      Math.hypot(acnVx, acnVy) > 0.25
+        ? (((Math.atan2(acnVx, acnVy) * 180) / Math.PI) + 360) % 360
+        : Number(frame.acn_heading_deg ?? 0);
+    const trajMode = trajectoryEditor.activeMode === 'waypoints' ? 'Waypoints' : 'Orbit';
+    setText('hub-acn-alt', `${acnAlt} m`);
+    setText('hub-acn-spd', `${acnSpdNum.toFixed(0)} m/s`);
+    setText('hub-acn-hdg', `${String(Math.round(acnHdgDeg) % 360).padStart(3, '0')}°`);
+    setText('hub-acn-traj', trajMode);
+    setText('hub-acn-barriers', `${(obstacleEditor.committed || []).length} active`);
+    setText('hub-acn-lock', state.spatialLocked ? 'Locked' : 'Unlocked');
+
+    const regCount = nodes.filter(n => {
+      const r = (n as NodeTelemetryItem & { registration_state?: string }).registration_state;
+      return !r || r.toUpperCase().includes('REG') || r.toUpperCase().includes('CONN');
+    }).length;
+    const totalHandovers = nodes.reduce((acc, n) => acc + (Number(n.handover_count) || 0), 0);
+    setText('hub-sig-attached', `${regCount}/${nodes.length} attached · ${totalHandovers} handovers`);
+    const selSnrText =
+      selNode && typeof selNode.snr_db === 'number' && Number.isFinite(selNode.snr_db)
+        ? `${selNode.snr_db.toFixed(1)} dB`
+        : '-- dB';
+    setText(
+      'hub-eud-target',
+      selNode ? `${selNode.name || `Node ${selNode.node_id}`} · ${selSnrText}` : 'No terminal selected'
+    );
+    setText(
+      'hub-research-summary',
+      `Gain +${mult.toFixed(2)}× · Waste saved ${Math.max(0, sW - tW).toFixed(1)} pp`
+    );
 
     const signed = (value: number, digits = 1) => `${value < 0 ? '−' : '+'}${Math.abs(value).toFixed(digits)}`;
     const formatMb = (v: number) => `${v.toFixed(2)} Mb`;
@@ -3391,5 +3538,6 @@ export function initDashboardRenderOrchestrator(ctx: AppContext) {
     updateDashboardDOM,
     syncZoomHudReadout,
     syncMapConnectivityUi,
+    syncTheaterScenarioCard,
   });
 }

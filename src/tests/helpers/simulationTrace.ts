@@ -105,12 +105,14 @@ export function serializeCanonicalState(manager: SimulationWorkerManager): strin
     if (qT) {
       parts.push(`N${i}:Q_TAC:PKTS:${qT.getTotalPackets()}:BYTES:${qT.getTotalBacklogBytes()}:DROP_D:${qT.droppedDelayCount}:DROP_O:${qT.droppedOverflowCount}`);
       // Class subqueues in fixed priority order: 69, 65, 67, 70
-      const subqueues = (qT as any).subqueues as Map<number, any[]> | undefined;
+      const subqueues = (qT as any).subqueues as Map<number, any> | undefined;
       if (subqueues) {
         for (const cls of [69, 65, 67, 70]) {
-          const pkts = subqueues.get(cls) ?? [];
-          for (let pIdx = 0; pIdx < pkts.length; pIdx++) {
-            const p = pkts[pIdx];
+          const pkts = subqueues.get(cls);
+          const count = pkts ? pkts.length : 0;
+          const useAt = pkts && typeof pkts.at === 'function';
+          for (let pIdx = 0; pIdx < count; pIdx++) {
+            const p = useAt ? pkts.at(pIdx) : pkts[pIdx];
             // Exclude process-global packetId; retain qos, size, arrival, deadline, sojourn
             parts.push(`P:${cls}:${p.sizeBytes}:${float64ToCanonicalHex(p.arrivalTimeS)}:${float64ToCanonicalHex(p.deadlineS)}:${float64ToCanonicalHex(p.sojournTimeS)}`);
           }

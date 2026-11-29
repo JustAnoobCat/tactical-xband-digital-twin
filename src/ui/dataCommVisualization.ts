@@ -1365,6 +1365,45 @@ export class DataCommVisualizer {
   }
 
   /**
+   * Ingests a live worker TelemetryFrame directly into the superframe playback engine.
+   * Detects backward simulation time resets and preserves dual-buffered snapshot rollover
+   * and stepped single-cycle correlation.
+   */
+  public ingestLiveTelemetry(frame: any): SuperframeVisualSnapshot | null {
+    if (!frame || typeof frame !== 'object') {
+      return null;
+    }
+    const simTimeS = typeof frame.sim_time_s === 'number' && Number.isFinite(frame.sim_time_s)
+      ? frame.sim_time_s
+      : null;
+    if (simTimeS !== null && this.lastSimTimeS >= 0 && simTimeS < this.lastSimTimeS - 0.05) {
+      this.resetVisualEngine();
+    }
+    if (simTimeS !== null) {
+      this.lastSimTimeS = simTimeS;
+    }
+    const snapshot = createSuperframeSnapshotFromTelemetry(frame, {
+      sessionId: this.sessionId,
+      source: 'live',
+    });
+    this.ingestSnapshot(snapshot);
+    return snapshot;
+  }
+
+  /**
+   * Advances superframe visual playback by elapsed wall-clock milliseconds and returns
+   * the updated subframe offset in [0.0, superframeDurationMs].
+   */
+  public tickPlayback(dtWallMs: number, speed: number = 1.0, isSimPaused: boolean = false): number {
+    const effectivePaused =
+      this.playbackMode === 'stepped'
+        ? this.isVisualClockPaused
+        : Boolean(isSimPaused || this.isVisualClockPaused);
+    this.advancePlayback(dtWallMs, speed, effectivePaused);
+    return this.getCurrentSubframeOffsetMs();
+  }
+
+  /**
    * Main rendering routine supporting both DataCommRenderOptions and legacy DataCommFrameInput.
    */
   public render(

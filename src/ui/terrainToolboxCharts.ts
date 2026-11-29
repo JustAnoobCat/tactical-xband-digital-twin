@@ -909,6 +909,12 @@ export function renderPolarHorizonChart(
     ctx.strokeStyle = HIGHLAND_THEME.substrate.void;
     ctx.lineWidth = 1.2;
     ctx.stroke();
+
+    ctx.fillStyle = HIGHLAND_THEME.signal.amberBright;
+    ctx.font = `700 8.5px ${HIGHLAND_THEME.font.mono}`;
+    ctx.textAlign = ax >= cx ? 'left' : 'right';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('ACN', ax >= cx ? ax + 6 : ax - 6, ay);
   }
 }
 
@@ -935,7 +941,7 @@ export function renderAltitudeSweepChart(
     return;
   }
 
-  const pad = { left: 32, right: 34, top: 14, bottom: 20 };
+  const pad = { left: 32, right: 36, top: 20, bottom: 20 };
   const plotW = Math.max(20, cssW - pad.left - pad.right);
   const plotH = Math.max(20, cssH - pad.top - pad.bottom);
   const minAlt = sweep.altitudesM[0];
@@ -950,6 +956,20 @@ export function renderAltitudeSweepChart(
   const xOf = (altM: number) => pad.left + ((altM - minAlt) / altSpan) * plotW;
   const yPct = (pct: number) => pad.top + (1 - pct / 100) * plotH;
   const ySnr = (snr: number) => pad.top + (1 - (snr - minSnr) / snrSpan) * plotH;
+
+  // Compact top series legend
+  ctx.font = `600 8.5px ${HIGHLAND_THEME.font.mono}`;
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = HIGHLAND_THEME.signal.sage;
+  ctx.fillRect(pad.left, 8, 10, 2);
+  ctx.textAlign = 'left';
+  ctx.fillText('Clear 0.6 F₁ (%)', pad.left + 14, 9);
+  ctx.fillStyle = HIGHLAND_THEME.signal.amber;
+  ctx.textAlign = 'right';
+  ctx.fillText('Mean SNR (dB)', pad.left + plotW, 9);
+  const snrLabelW = ctx.measureText('Mean SNR (dB)').width;
+  ctx.fillRect(pad.left + plotW - snrLabelW - 14, 8, 10, 2);
+  ctx.textBaseline = 'alphabetic';
 
   // Grid
   ctx.strokeStyle = HIGHLAND_THEME.line.grid;
@@ -982,6 +1002,10 @@ export function renderAltitudeSweepChart(
     ctx.lineTo(mx, pad.top + plotH);
     ctx.stroke();
     ctx.setLineDash([]);
+    ctx.fillStyle = HIGHLAND_THEME.signal.sage;
+    ctx.font = `700 8px ${HIGHLAND_THEME.font.mono}`;
+    ctx.textAlign = mx > pad.left + plotW * 0.72 ? 'right' : 'left';
+    ctx.fillText('Min Clr', mx > pad.left + plotW * 0.72 ? mx - 3 : mx + 3, pad.top + 10);
   }
   if (sweep.optimalSnrAltitudeM !== null) {
     const ox = xOf(sweep.optimalSnrAltitudeM);
@@ -992,6 +1016,10 @@ export function renderAltitudeSweepChart(
     ctx.lineTo(ox, pad.top + plotH);
     ctx.stroke();
     ctx.setLineDash([]);
+    ctx.fillStyle = HIGHLAND_THEME.signal.amber;
+    ctx.font = `700 8px ${HIGHLAND_THEME.font.mono}`;
+    ctx.textAlign = ox > pad.left + plotW * 0.72 ? 'right' : 'left';
+    ctx.fillText('Opt SNR', ox > pad.left + plotW * 0.72 ? ox - 3 : ox + 3, pad.top + plotH - 4);
   }
 
   // Clear LOS % series (sage)

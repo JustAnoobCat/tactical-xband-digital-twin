@@ -119,7 +119,7 @@ body.is-resizing,body.is-resizing *{cursor:col-resize!important;user-select:none
 .map-node-tooltip .tip-title{font-weight:700;color:#ffffff;margin-bottom:3px}.map-node-tooltip .tip-row{color:var(--muted)}.map-node-tooltip .tip-row b{color:var(--text);font-weight:500}
 .map-node-details{flex:none;width:270px;max-width:100%;background:rgba(16,22,34,.97);border-left:1px solid var(--line2);display:flex;flex-direction:column;overflow-y:auto;padding:10px 12px;z-index:5;color:var(--text);border-radius:2px}
 .map-node-details.is-empty,.map-node-details.is-closed{display:none!important}
-.map-node-details.is-empty .map-node-actions, .map-node-details.is-empty .node-rf-quick-toggles { display: none !important; }
+.map-node-details.is-empty .map-node-actions, .map-node-details.is-empty .node-rf-quick-toggles, .map-node-details.is-empty .map-node-color-bar { display: none !important; }
 .seg button:disabled { opacity: 0.38; cursor: not-allowed; }
 #radar-container[data-tb-picking="true"] { box-shadow: inset 0 0 0 2px var(--accent) !important; cursor: crosshair !important; }
 .diag-json-pre, #diag-raw-json-pre.diag-json-pre { max-height: 55vh; overflow-y: auto; }
@@ -167,30 +167,27 @@ body.is-resizing,body.is-resizing *{cursor:col-resize!important;user-select:none
 .legend-line.blk-o{border-top-style:dotted;border-top-color:#d97736}
 .legend-line.out{border-top-style:dashed;border-top-color:#747c88}
 .legend-line.unk{border-top-style:dotted;border-top-color:#58606d}
-/* Radar Cursor Geographic Readout HUD (M7.2) */
+/* Radar Cursor Geographic Readout HUD (docked inside #map-bottom-hud-dock) */
 .radar-cursor-hud {
-  position: absolute;
-  bottom: 10px;
-  left: 52px;
-  z-index: 22;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 3px 8px;
+  gap: 6px;
+  padding: 4px 9px;
   background: rgba(13, 16, 21, 0.92);
   border: 1px solid var(--border, #222a36);
   border-left: 2px solid var(--accent, #38bdf8);
   border-radius: 4px;
   font-family: var(--mono);
-  font-size: 10px;
-  line-height: 1.35;
+  font-size: 10.5px;
+  line-height: 1.3;
   color: #d9cfbd;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
   user-select: none;
   pointer-events: auto;
-  max-width: calc(100% - 64px);
+  max-width: 100%;
   white-space: nowrap;
-  overflow-x: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
   transition: opacity 0.2s ease;
 }
 .radar-cursor-hud.is-idle {
@@ -200,11 +197,10 @@ body.is-resizing,body.is-resizing *{cursor:col-resize!important;user-select:none
 @media (max-width: 720px) {
   .radar-cursor-hud {
     font-size: 10px;
-    gap: 6px;
-    padding: 4px 8px;
+    padding: 3px 7px;
   }
   .map-legend {
-    font-size: 9.5px;
+    font-size: 10px;
     gap: 3px 6px;
     padding: 3px 6px;
   }
@@ -751,7 +747,7 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
 
 .tb-tool-sub {
   font-family: var(--hi-mono, monospace);
-  font-size: 9.5px;
+  font-size: 10px;
   color: var(--hi-text-muted, #94a3b8);
   margin-top: 2px;
 }
@@ -913,11 +909,25 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
       <button id="btn-pause" title="Pause or resume simulation (Space)">PAUSE</button>
       <button id="btn-step" title="Advance one 20 ms frame (.)">Step</button>
       <button id="btn-sim-reset" class="btn-danger deck-reset" type="button" title="Restart the simulation">Reset</button>
-      <div class="sim-speed-box">
-        <span id="sim-speed-readout" title="Playback speed multiplier">1.0×</span>
+      <div class="sim-speed-box" title="Playback speed multiplier (type, drag slider, or scroll wheel: 0.1×–10×)">
+        <label class="sim-speed-entry" for="sim-speed-input">
+          <input
+            type="text"
+            inputmode="decimal"
+            id="sim-speed-input"
+            class="sim-speed-input"
+            value="1.0"
+            maxlength="5"
+            autocomplete="off"
+            spellcheck="false"
+            aria-label="Simulation speed multiplier"
+            title="Type playback speed multiplier (0.1–10) or scroll wheel"
+          >
+          <span class="sim-speed-unit" aria-hidden="true">×</span>
+        </label>
+        <span id="sim-speed-readout" class="sim-speed-readout-sync" title="Playback speed multiplier" hidden>1.0×</span>
         <span id="sim-achieved-readout" class="sim-speed-achieved" style="display:none;"></span>
         <input type="range" id="sim-speed-slider" class="sim-speed-slider" min="0.1" max="10" step="0.05" value="1.0" aria-label="Simulation speed slider" title="Playback speed (0.1×–10×)">
-        <input type="number" id="sim-speed-input" class="sim-speed-input sr-only" min="0.1" max="10" step="0.05" value="1.0" aria-label="Simulation speed numeric entry">
       </div>
       <button id="btn-cvd-mode" type="button" aria-pressed="false" title="Toggle Colorblind-Safe Palette">CVD</button>
       <button id="btn-command-palette" type="button" aria-label="Open Command Palette (Ctrl+K)" title="Quick Command Palette (Ctrl+K)">Search <kbd>Ctrl+K</kbd></button>
@@ -970,9 +980,6 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
   <button class="nav-tab rail-btn" role="tab" aria-selected="false" aria-controls="tab-soldier" data-tab="tab-soldier" tabindex="-1" aria-label="Soldier AI" id="tab-btn-soldier" type="button" title="Field Handheld Companion (ATAK AI)">
     <span data-c2-icon="soldierEud"></span>
     <span>Handheld</span>
-  </button>
-  <button id="btn-expert" class="rail-utility" type="button" aria-pressed="false" title="Expand all inspector sections">
-    <span>Expand</span>
   </button>
   <button id="btn-help" class="rail-utility" type="button" title="Show quick workspace guide">
     <span>Guide</span>
@@ -1237,11 +1244,25 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
 
       <!-- Mode 4: Area Coverage Scan -->
       <div class="tb-mode-pane" id="tb-pane-region" data-tb-pane="region" hidden>
+        <div id="tb-region-shape-bar" class="tb-shape-bar" role="group" aria-label="Area scan shape">
+          <button type="button" class="tb-shape-btn" data-region-shape="circle" aria-pressed="false" title="Draw circular area (drag handles to resize)">Circle</button>
+          <button type="button" class="tb-shape-btn" data-region-shape="hexagon" aria-pressed="false" title="Draw hexagonal area (drag any vertex to resize/rotate)">Hex</button>
+          <button type="button" class="tb-shape-btn" data-region-shape="rectangle" aria-pressed="false" title="Draw rectangular area (drag corners to resize)">Rect</button>
+          <button type="button" class="tb-shape-btn active" data-region-shape="polygon" aria-pressed="true" title="Click vertices for a custom polygon, then Finish">Polygon</button>
+        </div>
         <div class="tb-action-bar">
           <button id="terrain-region-btn" class="primary" type="button" aria-label="Draw Region on Map">Draw Area</button>
           <button id="terrain-region-finish-btn" type="button" aria-label="Finish Drawing Region" disabled>Finish</button>
           <button id="terrain-region-cancel-btn" type="button" aria-label="Cancel Region Drawing" disabled>Cancel</button>
           <span id="tb-region-live-area" class="tb-chip">Area: --</span>
+        </div>
+        <div class="tb-region-resize-row" aria-label="Quick area resize controls">
+          <span class="tb-resize-hint">Drag handles to resize · Drag inside to move</span>
+          <div class="tb-resize-btns">
+            <button id="btn-region-scale-down" type="button" class="tb-mini-btn" title="Shrink active area by 15%" disabled>−15%</button>
+            <button id="btn-region-scale-up" type="button" class="tb-mini-btn" title="Expand active area by 15%" disabled>+15%</button>
+            <button id="btn-region-clear-active" type="button" class="tb-mini-btn" title="Clear active area scan" disabled>Clear</button>
+          </div>
         </div>
 
         <div id="terrain-toolbox-regions" class="terrain-toolbox-list" aria-label="Drawn regions"></div>
@@ -1369,6 +1390,7 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
               </div>
               <div class="tool-group">
                 <button id="btn-map-connectivity" class="map-connectivity-btn is-offline" type="button" aria-pressed="false" title="Toggle between Air-Gap Offline basemap and Live Online satellite/DEM tiles">Offline</button>
+                <button id="btn-offline-tiles-popover" class="offline-tiles-toolbar-btn" type="button" aria-expanded="false" aria-controls="offline-tiles-popover" title="Download satellite tiles for visible map area or load offline .pmtiles archive">Download Tiles</button>
               </div>
               <div class="tool-group" id="mesh-res-group">
                 <span class="sep" id="sep-mesh-res" style="display:none" aria-hidden="true"></span>
@@ -1394,7 +1416,6 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
               <button id="obstacle-map-tool" type="button" aria-pressed="false" title="Open 3D Barrier tool in Terrain Toolbox">Edit Obstacles</button>
               <button id="btn-spatial-lock" type="button" aria-pressed="false" title="Lock or unlock scenario spatial edits">Lock Scenario</button>
               <button type="button" id="btn-legend-toggle" class="btn-legend-toggle" aria-pressed="false" title="Toggle map legend overlay">Legend</button>
-              <span id="radar-zoom-badge" class="radar-zoom-badge" title="Live Web Mercator Zoom Level">ZOOM Z10.1</span>
               <span class="map-live-dot" role="status" aria-label="Live telemetry feed active"></span>
               <span class="map-chrome-mode" id="map-chrome-mode-badge">Live</span>
             </div>
@@ -1477,11 +1498,56 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
           <div class="tb-overlay-column">
           </div>
         </div>
-        <div id="radar-cursor-hud" class="radar-cursor-hud is-idle" aria-label="Geographic cursor coordinates and terrain elevation" title="Move cursor over map to inspect coordinates">
-            <span style="color:#96928a;display:inline-flex;align-items:center;gap:6px;"><span style="width:6px;height:6px;border-radius:50%;background:#58606d;"></span>CURSOR: OUTSIDE RADAR MAP</span>
+        <div id="map-bottom-hud-dock" class="map-bottom-hud-dock" aria-label="Map coordinates, scale, zoom, and layers">
+          <div class="map-hud-left-cluster">
+            <div id="radar-cursor-hud" class="radar-cursor-hud is-idle" aria-label="Geographic cursor coordinates and terrain elevation" title="Move cursor over map to inspect coordinates">Outside map</div>
           </div>
+          <div id="map-hud-right-cluster" class="map-hud-right-cluster">
+            <div id="map-scale-bar" class="map-scale-bar" aria-label="Map metric scale bar">
+              <span id="map-scale-label" class="map-scale-label">10 km</span>
+              <span id="map-scale-rail" class="map-scale-rail"></span>
+            </div>
+            <span id="radar-zoom-badge" class="radar-zoom-badge" title="Live Web Mercator Zoom Level">ZOOM Z10.1</span>
+          </div>
+        </div>
           <div id="radar-hud-locked-pill" class="radar-hud-locked-pill" aria-live="polite">SPATIAL LOCK ACTIVE · Edits suspended</div>
           <div id="map-renderer-notice" class="map-renderer-notice" role="status" aria-live="polite" hidden></div>
+          <div id="offline-tiles-popover" class="offline-tiles-popover" role="dialog" aria-label="Offline map tile cache manager" hidden>
+            <div class="offline-tiles-pop-head">
+              <span>Offline Map Tiles</span>
+              <button type="button" id="btn-offline-tiles-close" class="btn-close-inspector" aria-label="Close offline tiles popover" title="Close (Esc)">×</button>
+            </div>
+            <div class="offline-tiles-pop-body">
+              <div class="offline-tiles-meta-row">
+                <span>Visible Area</span>
+                <strong id="offline-tiles-bounds-readout">--</strong>
+              </div>
+              <label class="offline-tiles-field" for="offline-tiles-depth">
+                <span>Zoom Depth</span>
+                <select id="offline-tiles-depth" aria-label="Offline tile zoom depth">
+                  <option value="regional">Regional Z6–Z12 (~2 MB)</option>
+                  <option value="tactical" selected>Tactical Z6–Z14 (~12 MB)</option>
+                  <option value="highres">High-Res Z8–Z15 (~25 MB)</option>
+                </select>
+              </label>
+              <div class="offline-tiles-meta-row">
+                <span>Estimated Batch</span>
+                <strong id="offline-tiles-estimate">--</strong>
+              </div>
+              <div class="offline-tiles-btn-row">
+                <button type="button" id="btn-popover-download-tiles" class="primary">Download Visible Area</button>
+                <button type="button" id="btn-popover-cancel-tiles" hidden>Cancel</button>
+              </div>
+              <div id="offline-tiles-progress-wrap" class="offline-tiles-progress-track" hidden>
+                <div id="offline-tiles-progress-fill" class="offline-tiles-progress-fill"></div>
+              </div>
+              <div id="offline-tiles-progress-text" class="offline-tiles-status" aria-live="polite">Ready — caches visible viewport tiles for air-gap use.</div>
+              <div class="offline-tiles-footer-actions">
+                <button type="button" id="btn-popover-clear-tiles">Clear Offline Cache (0 tiles · 0.0 MB)</button>
+                <button type="button" id="btn-popover-load-pmtiles">Load .pmtiles File</button>
+              </div>
+            </div>
+          </div>
           <div id="three-stage-container" class="three-stage-container" style="display:none;position:absolute;inset:0;width:100%;height:100%;overflow:hidden;z-index:2;" aria-hidden="true">
             <canvas id="three-canvas" aria-label="3D Tactical Terrain View"></canvas>
             <div class="three-hud-overlay" style="position:absolute;bottom:14px;left:52px;pointer-events:none;z-index:4;display:inline-flex;align-items:center;gap:8px;">
@@ -1521,6 +1587,18 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
               <button type="button" id="btn-node-quick-los" data-rf-toggle="los" aria-pressed="false" title="Toggle Selected-Link LOS &amp; Margin map overlay">[LOS] LOS Overlay</button>
               <button type="button" id="btn-node-quick-fresnel" data-rf-toggle="fresnel" aria-pressed="false" title="Toggle First Fresnel Corridor (0.6 F₁) map overlay">[F1] Fresnel Zone</button>
             </div>
+            <div class="map-node-color-bar" role="group" aria-label="Marker color customization">
+              <label for="map-node-color-input" class="map-node-color-label">Color</label>
+              <input type="color" id="map-node-color-input" class="map-node-color-input" value="#38bdf8" aria-label="Selected node marker color" title="Pick custom node color" />
+              <div class="node-color-swatches">
+                <button type="button" class="node-color-swatch" data-node-color-swatch="#38bdf8" style="background:#38bdf8" title="Sky Cyan" aria-label="Set node color Sky Cyan"></button>
+                <button type="button" class="node-color-swatch" data-node-color-swatch="#34d399" style="background:#34d399" title="Emerald" aria-label="Set node color Emerald"></button>
+                <button type="button" class="node-color-swatch" data-node-color-swatch="#f59e0b" style="background:#f59e0b" title="Amber" aria-label="Set node color Amber"></button>
+                <button type="button" class="node-color-swatch" data-node-color-swatch="#f472b6" style="background:#f472b6" title="Magenta" aria-label="Set node color Magenta"></button>
+                <button type="button" class="node-color-swatch" data-node-color-swatch="#a78bfa" style="background:#a78bfa" title="Violet" aria-label="Set node color Violet"></button>
+                <button type="button" class="node-color-swatch" data-node-color-swatch="#f97316" style="background:#f97316" title="Tactical Orange" aria-label="Set node color Orange"></button>
+              </div>
+            </div>
             <div id="map-node-action-status" class="detail-sub" aria-live="polite"></div>
           </aside>
         </div>
@@ -1545,27 +1623,24 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
         </div>
 
         <div id="overview-subview-ops" class="overview-subview-pane">
-          <!-- Scenario Control Card -->
+          <!-- 1. Mission Scenario & Quick Controls -->
           <div class="c2-card">
             <div class="c2-card-head">
-              <span class="c2-card-title">Kargil Corridor Transit</span>
-              <span class="c2-card-sub">Mountain Occlusion</span>
+              <div class="c2-card-head-stack">
+                <span id="mission-scenario-title" class="c2-card-title">Alpine Ridge Transit</span>
+                <span id="mission-scenario-subtitle" class="c2-card-sub">High-Relief Mountain Occlusion</span>
+              </div>
+              <button type="button" class="mission-hub-link" data-switch-tab="tab-doc">Research →</button>
             </div>
             <div class="c2-run-bar">
-              <button id="btn-run-kargil-scenario" class="primary">Run Kargil Corridor Transit</button>
+              <button id="btn-run-kargil-scenario" class="primary">Run Alpine Ridge Transit</button>
               <button id="scheduler-quick-toggle" title="Switch between Tac-TAD (dynamic) and Static scheduling">Mode: Tac-TAD</button>
             </div>
-            <div class="c2-mode-compare">
-              <div class="c2-mode-tile is-primary">
-                <span class="c2-mode-tile-k">Tac-TAD Lookahead</span>
-                <span class="c2-mode-tile-v">Dynamic TDMA</span>
-                <span class="c2-mode-tile-s">Predictive slot allocation</span>
-              </div>
-              <div class="c2-mode-tile">
-                <span class="c2-mode-tile-k">Baseline Arm</span>
-                <span class="c2-mode-tile-v">Static TDMA</span>
-                <span class="c2-mode-tile-s">Fixed slot epoch</span>
-              </div>
+            <div class="mission-stat-grid cols-4">
+              <div class="mission-stat-cell"><span>Sim Time</span><strong id="hub-sim-time">00.0s</strong></div>
+              <div class="mission-stat-cell"><span>Scheduler</span><strong id="hub-sched-mode">Tac-TAD</strong></div>
+              <div class="mission-stat-cell"><span>Theater</span><strong id="hub-biome-name">Alpine</strong></div>
+              <div class="mission-stat-cell"><span>RF / EW</span><strong id="hub-env-status">Clean</strong></div>
             </div>
             <details class="preset-drawer">
               <summary>More scenarios &amp; reset</summary>
@@ -1579,47 +1654,67 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
             </details>
           </div>
 
-          <!-- 3-Column Ablation KPI Grid -->
-          <div class="c2-kpi-grid">
-            <div class="c2-kpi-card">
-              <div class="c2-kpi-top">
-                <span class="c2-kpi-label">Delivered</span>
-                <span id="kpi-gain-badge" class="c2-kpi-delta is-cyan">+1.00×</span>
-              </div>
-              <div id="kpi-tac-tx" class="c2-kpi-val">0.00 Mb</div>
-              <div id="kpi-stat-tx" class="c2-kpi-sub">Base: 0.00 Mb</div>
-              <div class="c2-bar-track"><div class="c2-bar-fill is-accent" style="width:88%"></div></div>
-              <div class="c2-kpi-foot"><span>Rate</span><span id="kpi-tac-rate">0.00 Mbps</span></div>
+          <!-- 2. TDMA Schedule & Ablation Overview -->
+          <div class="c2-card">
+            <div class="c2-card-head">
+              <span class="c2-card-title">TDMA Schedule &amp; Ablation</span>
+              <button type="button" class="mission-hub-link" data-switch-tab="tab-scheduler">Schedule →</button>
             </div>
-
-            <div class="c2-kpi-card">
-              <div class="c2-kpi-top">
-                <span class="c2-kpi-label">Airtime Waste</span>
-                <span id="kpi-waste-saved-badge" class="c2-kpi-delta">0.0%</span>
+            <div class="c2-kpi-grid">
+              <div class="c2-kpi-card">
+                <div class="c2-kpi-top">
+                  <span class="c2-kpi-label">Delivered</span>
+                  <span id="kpi-gain-badge" class="c2-kpi-delta is-cyan">+1.00×</span>
+                </div>
+                <div id="kpi-tac-tx" class="c2-kpi-val">0.00 Mb</div>
+                <div id="kpi-stat-tx" class="c2-kpi-sub">Base: 0.00 Mb</div>
+                <div class="c2-bar-track"><div class="c2-bar-fill is-accent" style="width:88%"></div></div>
+                <div class="c2-kpi-foot"><span>Rate</span><span id="kpi-tac-rate">0.00 Mbps</span></div>
               </div>
-              <div id="kpi-tac-waste" class="c2-kpi-val is-ok">0.0%</div>
-              <div id="kpi-stat-waste" class="c2-kpi-sub">Static: 0.0%</div>
-              <div class="c2-bar-track"><div class="c2-bar-fill" style="width:100%"></div></div>
-              <div class="c2-kpi-foot"><span>Air</span><span id="kpi-waste-mb">0.00 Mb</span></div>
+
+              <div class="c2-kpi-card">
+                <div class="c2-kpi-top">
+                  <span class="c2-kpi-label">Airtime Waste</span>
+                  <span id="kpi-waste-saved-badge" class="c2-kpi-delta">0.0%</span>
+                </div>
+                <div id="kpi-tac-waste" class="c2-kpi-val is-ok">0.0%</div>
+                <div id="kpi-stat-waste" class="c2-kpi-sub">Static: 0.0%</div>
+                <div class="c2-bar-track"><div class="c2-bar-fill" style="width:100%"></div></div>
+                <div class="c2-kpi-foot"><span>Air</span><span id="kpi-waste-mb">0.00 Mb</span></div>
+              </div>
+
+              <div class="c2-kpi-card">
+                <div class="c2-kpi-top">
+                  <span class="c2-kpi-label">Packet Drops</span>
+                  <span id="kpi-drop-reduc-badge" class="c2-kpi-delta">0%</span>
+                </div>
+                <div id="kpi-tac-drop" class="c2-kpi-val">0 (0.0%)</div>
+                <div id="kpi-stat-drop" class="c2-kpi-sub">Static: 0 (0.0%)</div>
+                <div class="c2-bar-track"><div class="c2-bar-fill" style="width:100%"></div></div>
+                <div class="c2-kpi-foot"><span>Queue</span><span id="kpi-util-stat">0.0%</span></div>
+              </div>
             </div>
-
-            <div class="c2-kpi-card">
-              <div class="c2-kpi-top">
-                <span class="c2-kpi-label">Packet Drops</span>
-                <span id="kpi-drop-reduc-badge" class="c2-kpi-delta">0%</span>
-              </div>
-              <div id="kpi-tac-drop" class="c2-kpi-val">0 (0.0%)</div>
-              <div id="kpi-stat-drop" class="c2-kpi-sub">Static: 0 (0.0%)</div>
-              <div class="c2-bar-track"><div class="c2-bar-fill" style="width:100%"></div></div>
-              <div class="c2-kpi-foot"><span>Queue</span><span id="kpi-util-stat">0.0%</span></div>
+            <div class="mission-stat-grid cols-4">
+              <div class="mission-stat-cell"><span>UL Util</span><strong id="hub-sched-util">0.0%</strong></div>
+              <div class="mission-stat-cell"><span>P50 Rate</span><strong id="hub-sched-p50">-- Mbps</strong></div>
+              <div class="mission-stat-cell"><span>P95 Peak</span><strong id="hub-sched-p95">-- Mbps</strong></div>
+              <div class="mission-stat-cell"><span>Epoch</span><strong id="hub-sched-slots">20 ms</strong></div>
             </div>
           </div>
 
-          <!-- 3GPP 5QI SLA Card -->
+          <!-- 3. Traffic, Queues & 3GPP 5QI QoS -->
           <div class="c2-card">
             <div class="c2-card-head">
-              <span class="c2-card-title">3GPP 5QI QoS Compliance</span>
-              <span id="ops-qos-overall-badge" class="kpi-badge badge-neutral">Standby</span>
+              <span class="c2-card-title">Traffic &amp; 3GPP 5QI QoS</span>
+              <div class="mission-hub-actions">
+                <span id="ops-qos-overall-badge" class="kpi-badge badge-neutral">Standby</span>
+                <button type="button" class="mission-hub-link" data-switch-tab="tab-network">Traffic →</button>
+              </div>
+            </div>
+            <div class="mission-stat-grid cols-3">
+              <div class="mission-stat-cell"><span>Live Throughput</span><strong id="hub-traffic-thru">0.00 Mbps</strong></div>
+              <div class="mission-stat-cell"><span>Queued Backlog</span><strong id="hub-traffic-backlog">0 KB</strong></div>
+              <div class="mission-stat-cell"><span>2-Hop Relay</span><strong id="hub-traffic-relay">Standby</strong></div>
             </div>
             <div class="c2-qos-list">
               <div class="c2-qos-row">
@@ -1653,13 +1748,16 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
             </div>
           </div>
 
-          <!-- Inspect Terminal Card -->
-          <details class="c2-card" open data-adv>
-            <summary>
-              <span>Terminal Inspector</span>
-              <span id="overview-state-badge" class="kpi-badge badge-neutral">Unselected</span>
-            </summary>
-            <div class="more-body">
+          <!-- 4. RF Link, Waveform & Selected Terminal -->
+          <div class="c2-card">
+            <div class="c2-card-head">
+              <span class="c2-card-title">RF Link &amp; Selected Terminal</span>
+              <div class="mission-hub-actions">
+                <span id="overview-state-badge" class="kpi-badge badge-neutral">Unselected</span>
+                <button type="button" class="mission-hub-link" data-switch-tab="tab-terrain">RF Link →</button>
+              </div>
+            </div>
+            <div class="mission-rf-controls">
               <select id="quickNodeSelect" aria-label="Target terminal">
                 <option value="4" selected>Node 4: S4 - Recon Patrol (Occlusion Target)</option>
               </select>
@@ -1670,23 +1768,31 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
                   <span id="quick-node-agl-feedback" class="c2-card-sub"></span>
                 </div>
               </div>
-              <div class="stats">
-                <div class="stat"><span>Slant Range</span><b id="glance-slant">--</b></div>
-                <div class="stat"><span>Link SINR</span><b id="glance-snr">--</b></div>
-                <div class="stat"><span>Data Rate</span><b id="glance-rate" class="c-acc">--</b></div>
-              </div>
-              <div class="actions">
-                <button type="button" class="link-btn" data-switch-tab="tab-terminal">Inspect queues &amp; traffic →</button>
-                <button type="button" class="link-btn" data-switch-tab="tab-terrain">Inspect radio link →</button>
-              </div>
             </div>
-          </details>
+            <div class="mission-stat-grid cols-3">
+              <div class="mission-stat-cell"><span>Slant Range</span><strong id="glance-slant">--</strong></div>
+              <div class="mission-stat-cell"><span>Link SINR</span><strong id="glance-snr">--</strong></div>
+              <div class="mission-stat-cell"><span>Data Rate</span><strong id="glance-rate" class="c-acc">--</strong></div>
+              <div class="mission-stat-cell"><span>MODCOD</span><strong id="hub-rf-modcod">DVB-S2X</strong></div>
+              <div class="mission-stat-cell"><span>Sector</span><strong id="hub-rf-sector">--</strong></div>
+              <div class="mission-stat-cell"><span>Blocked Links</span><strong id="hub-rf-ew">0 blocked</strong></div>
+            </div>
+          </div>
 
-          <!-- Fleet Summary Table & Tactical Teams -->
+          <!-- 5. Fleet Health & Tactical Teams -->
           <div class="c2-card">
             <div class="c2-card-head">
-              <span class="c2-card-title">Fleet Registry &amp; Tactical Teams</span>
-              <span id="ops-fleet-count" class="c2-card-sub">0 Active</span>
+              <span class="c2-card-title">Fleet &amp; Tactical Teams</span>
+              <div class="mission-hub-actions">
+                <span id="ops-fleet-count" class="c2-card-sub">0 Active</span>
+                <button type="button" class="mission-hub-link" data-switch-tab="tab-terminal">Fleet →</button>
+              </div>
+            </div>
+            <div class="mission-stat-grid cols-4">
+              <div class="mission-stat-cell is-ok"><span>Connected</span><strong id="hub-fleet-conn">0</strong></div>
+              <div class="mission-stat-cell is-warn"><span>Degraded</span><strong id="hub-fleet-deg">0</strong></div>
+              <div class="mission-stat-cell is-err"><span>Blocked</span><strong id="hub-fleet-blk">0</strong></div>
+              <div class="mission-stat-cell"><span>Teams</span><strong id="hub-fleet-teams">0</strong></div>
             </div>
             <div id="ops-team-manager" class="c2-team-manager">
               <div class="c2-team-row">
@@ -1720,10 +1826,58 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
             </div>
           </div>
 
-          <!-- Rolling Goodput Trend -->
-          <details class="c2-card" data-adv>
+          <!-- 6. Airborne Relay & Flight Planner -->
+          <div class="c2-card">
+            <div class="c2-card-head">
+              <span class="c2-card-title">Airborne Relay &amp; Flight Planner</span>
+              <button type="button" class="mission-hub-link" data-switch-tab="tab-authoring">Planner →</button>
+            </div>
+            <div class="mission-stat-grid cols-4">
+              <div class="mission-stat-cell"><span>ACN Alt</span><strong id="hub-acn-alt">5000 m</strong></div>
+              <div class="mission-stat-cell"><span>Speed</span><strong id="hub-acn-spd">0 m/s</strong></div>
+              <div class="mission-stat-cell"><span>Heading</span><strong id="hub-acn-hdg">000°</strong></div>
+              <div class="mission-stat-cell"><span>Pattern</span><strong id="hub-acn-traj">Orbit</strong></div>
+            </div>
+            <div class="mission-stat-grid cols-2">
+              <div class="mission-stat-cell"><span>3D Barriers</span><strong id="hub-acn-barriers">0 active</strong></div>
+              <div class="mission-stat-cell"><span>Spatial Edit</span><strong id="hub-acn-lock">Unlocked</strong></div>
+            </div>
+          </div>
+
+          <!-- 7. Signaling, Handheld & Research Links -->
+          <div class="c2-card">
+            <div class="c2-card-head">
+              <span class="c2-card-title">Signaling, Handheld &amp; Diagnostics</span>
+            </div>
+            <div class="mission-quick-list">
+              <div class="mission-quick-row">
+                <div class="mission-quick-info">
+                  <span class="mission-quick-name">3GPP NTN Signaling</span>
+                  <span id="hub-sig-attached" class="mission-quick-meta">0/0 attached · 0 handovers</span>
+                </div>
+                <button type="button" class="mission-hub-link" data-switch-tab="tab-registration">Signaling →</button>
+              </div>
+              <div class="mission-quick-row">
+                <div class="mission-quick-info">
+                  <span class="mission-quick-name">Field Handheld (ATAK EUD)</span>
+                  <span id="hub-eud-target" class="mission-quick-meta">Target: No terminal selected</span>
+                </div>
+                <button type="button" class="mission-hub-link" data-switch-tab="tab-soldier">Handheld →</button>
+              </div>
+              <div class="mission-quick-row">
+                <div class="mission-quick-info">
+                  <span class="mission-quick-name">Research &amp; Ablation Lab</span>
+                  <span id="hub-research-summary" class="mission-quick-meta">Live comparative telemetry active</span>
+                </div>
+                <button type="button" class="mission-hub-link" data-switch-tab="tab-doc">Research →</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 8. Rolling Goodput Trend & Event Log -->
+          <details class="c2-card">
             <summary>
-              <span>Goodput Trend (60s)</span>
+              <span>Goodput Trend (60s) &amp; Events</span>
               <span class="c2-card-sub">50 Hz</span>
             </summary>
             <div class="more-body">
@@ -2817,7 +2971,7 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
                 <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" fill="none" stroke-width="2.2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.93 4.93l2.12 2.12M16.95 16.95l2.12 2.12M4.93 19.07l2.12-2.12M16.95 7.05l2.12-2.12"/></svg>
                 Edge-AI Link-Recovery Co-Pilot
               </span>
-              <span id="ai-q-badge" class="kpi-badge badge-neutral" style="font-size:9.5px;padding:1px 5px">1 KB Q-TABLE</span>
+              <span id="ai-q-badge" class="kpi-badge badge-neutral" style="font-size:10px;padding:1px 5px">1 KB Q-TABLE</span>
             </div>
             <div id="ai-directive-readout" class="ai-directive-readout" style="font-family:var(--mono);font-size:11px;line-height:1.45;color:#e2e8f0;padding:6px 8px;background:rgba(0,0,0,0.4);border-radius:4px;border:1px solid rgba(255,255,255,0.08);margin-bottom:8px">
               [OPTIMAL] POSITION OPTIMAL (Clear LoS)
@@ -3246,6 +3400,7 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
         </summary>
         <div class="diag-live-grid" aria-label="Live system health, air-gap, and determinism metrics" style="margin-top:10px">
           <div class="diag-card"><span>Compute Kernel</span><strong id="syshealth-kernel-badge" class="kpi-badge badge-neutral">TS FALLBACK</strong></div>
+          <div class="diag-card"><span>3D GPU Backend</span><strong id="syshealth-gpu-backend" class="kpi-badge badge-neutral">WEBGL2</strong></div>
           <div class="diag-card"><span>Worker Pacing (p50 / p95)</span><strong id="syshealth-pacing">-- / -- ms</strong></div>
           <div class="diag-card"><span>Runtime &amp; JS Heap</span><strong id="syshealth-runtime">Browser PWA · N/A</strong></div>
           <div class="diag-card"><span>Network Posture</span><strong id="syshealth-airgap">AIR-GAP LOCKED (0 ext)</strong></div>
@@ -4166,14 +4321,14 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
           </div>
 
           <!-- Top Status Bar -->
-          <div id="eud-status-bar" style="display:flex;justify-content:space-between;align-items:center;font-family:var(--mono);font-size:9.5px;color:#94a3b8;border-bottom:1px solid rgba(255,255,255,0.08);padding-bottom:6px">
+          <div id="eud-status-bar" style="display:flex;justify-content:space-between;align-items:center;font-family:var(--mono);font-size:10px;color:#94a3b8;border-bottom:1px solid rgba(255,255,255,0.08);padding-bottom:6px">
             <span style="font-weight:700;color:#38bdf8">DRDO-XBAND-NTN</span>
-            <span id="eud-route-badge" class="kpi-badge badge-neutral" style="font-size:9px;padding:1px 5px">[DIRECT] DIRECT UAV</span>
-            <span id="eud-sinr-readout" class="kpi-badge badge-neutral" style="font-size:9px;padding:1px 5px">+18.5 dB</span>
+            <span id="eud-route-badge" class="kpi-badge badge-neutral" style="font-size:10px;padding:1px 5px">[DIRECT] DIRECT UAV</span>
+            <span id="eud-sinr-readout" class="kpi-badge badge-neutral" style="font-size:10px;padding:1px 5px">+18.5 dB</span>
           </div>
 
           <!-- Secondary Telemetry Line: LPI & GPS -->
-          <div style="display:flex;justify-content:space-between;align-items:center;font-family:var(--mono);font-size:9px;color:#cbd5e1;background:rgba(255,255,255,0.03);padding:4px 6px;border-radius:4px">
+          <div style="display:flex;justify-content:space-between;align-items:center;font-family:var(--mono);font-size:10px;color:#cbd5e1;background:rgba(255,255,255,0.03);padding:4px 6px;border-radius:4px">
             <span id="eud-lpi-readout">[LPI] LPI TX: 36.0 dBm (-0% Sig)</span>
             <span id="eud-gps-readout">GPS: 4210m MSL</span>
           </div>
@@ -4184,7 +4339,7 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
               <span id="eud-banner-title" style="font-size:10.5px;font-weight:700;color:#34d399;text-transform:uppercase;display:flex;align-items:center;gap:4px">
                 [OPTIMAL] POSITION OPTIMAL
               </span>
-              <span id="eud-banner-badge" style="font-size:8.5px;font-family:var(--mono);background:rgba(52,211,153,0.2);color:#34d399;padding:1px 4px;border-radius:3px">EDGE-AI</span>
+              <span id="eud-banner-badge" style="font-size:10px;font-family:var(--mono);background:rgba(52,211,153,0.2);color:#34d399;padding:1px 4px;border-radius:3px">EDGE-AI</span>
             </div>
             <div id="eud-banner-text" style="font-family:var(--mono);font-size:10px;line-height:1.35;color:#e2e8f0">
               Clear LoS to ACN loiter orbit. Link closure 100%.
@@ -4228,7 +4383,7 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
           <div class="panel" style="padding:10px 14px">
             <div class="panel-head" style="margin-bottom:8px">
               <span class="sec-title">Local Edge-AI Operational Matrix (50 Hz / &lt; 0.4 ms)</span>
-              <span class="kpi-badge badge-neutral" style="font-size:9.5px;padding:1px 6px">0 EXT DEPENDENCIES</span>
+              <span class="kpi-badge badge-neutral" style="font-size:10px;padding:1px 6px">0 EXT DEPENDENCIES</span>
             </div>
             <div style="display:flex;flex-wrap:wrap;gap:8px">
               <button type="button" id="btn-ai-buddy-mesh-toggle" class="btn" aria-pressed="false" style="font-size:11px;font-weight:600;padding:6px 12px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.15);color:var(--muted);border-radius:4px;cursor:pointer">
@@ -4448,6 +4603,21 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
         <div class="node-modal-field">
           <label for="node-modal-agl">Antenna Height AGL (m)</label>
           <input id="node-modal-agl" type="number" min="0" max="1000" step="0.5" value="2.0" />
+        </div>
+        <div class="node-modal-field">
+          <label for="node-modal-color">Marker Color</label>
+          <div class="node-modal-color-row">
+            <input id="node-modal-color" type="color" value="#38bdf8" aria-label="Terminal marker color" />
+            <div class="node-color-swatches">
+              <button type="button" class="node-color-swatch" data-modal-color-swatch="#38bdf8" style="background:#38bdf8" title="Sky Cyan" aria-label="Choose Sky Cyan"></button>
+              <button type="button" class="node-color-swatch" data-modal-color-swatch="#34d399" style="background:#34d399" title="Emerald" aria-label="Choose Emerald"></button>
+              <button type="button" class="node-color-swatch" data-modal-color-swatch="#f59e0b" style="background:#f59e0b" title="Amber" aria-label="Choose Amber"></button>
+              <button type="button" class="node-color-swatch" data-modal-color-swatch="#f472b6" style="background:#f472b6" title="Magenta" aria-label="Choose Magenta"></button>
+              <button type="button" class="node-color-swatch" data-modal-color-swatch="#a78bfa" style="background:#a78bfa" title="Violet" aria-label="Choose Violet"></button>
+              <button type="button" class="node-color-swatch" data-modal-color-swatch="#f97316" style="background:#f97316" title="Tactical Orange" aria-label="Choose Orange"></button>
+            </div>
+            <button type="button" id="node-modal-color-reset" class="btn node-color-reset-btn" title="Reset to role default color">Default</button>
+          </div>
         </div>
       </div>
       <div id="node-modal-feedback" class="node-modal-feedback" role="status" aria-live="polite"></div>

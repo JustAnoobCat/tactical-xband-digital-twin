@@ -45,9 +45,11 @@ pub fn compute_hillshade_hypsometric_rgb(z: f64) -> [f64; 3] {
 }
 
 /// Rasterizes a square `out_size x out_size` RGBA hillshade image (`out_size * out_size * 4` bytes)
-/// from a North-up DEM raster.
+/// from a North-up DEM raster using configurable sun azimuth, sun altitude, and Z exaggeration.
+/// When called with default NW illumination `(315.0°, 45.0°, 2.4)`, produces bit-identical output
+/// to `generate_hillshade_rgba_into`.
 #[allow(clippy::too_many_arguments)]
-pub fn generate_hillshade_rgba_into(
+pub fn generate_hillshade_rgba_with_sun_into(
     dem: &[f32],
     dem_cols: usize,
     dem_rows: usize,
@@ -57,15 +59,18 @@ pub fn generate_hillshade_rgba_into(
     min_y: f64,
     max_y: f64,
     fallback_min_elev_m: f64,
+    sun_azimuth_deg: f64,
+    sun_altitude_deg: f64,
+    z_factor: f64,
     elev_scratch: &mut Vec<f64>,
     out_rgba: &mut [u8],
-) {
+) -> usize {
     if out_size < 2 || dem_cols == 0 || dem_rows == 0 || dem.len() < dem_cols * dem_rows {
-        return;
+        return 0;
     }
     let needed_rgba = out_size * out_size * 4;
     if out_rgba.len() < needed_rgba {
-        return;
+        return 0;
     }
 
     let total = out_size * out_size;
@@ -96,11 +101,28 @@ pub fn generate_hillshade_rgba_into(
         }
     }
 
-    // Northwest Sun Illumination: Azimuth 315 deg, Altitude 45 deg
-    const LX: f64 = -0.5;
-    const LY: f64 = 0.5;
-    const LZ: f64 = 0.7071;
-    const EXAGGERATION: f64 = 2.4;
+    // Use exact default NW illumination constants when default parameters are requested
+    // so pinned and stateless outputs are 100% bit-identical.
+    let (lx, ly, lz, exaggeration) = if (sun_azimuth_deg - 315.0).abs() < 1e-9
+        && (sun_altitude_deg - 45.0).abs() < 1e-9
+        && (z_factor - 2.4).abs() < 1e-9
+    {
+        (-0.5_f64, 0.5_f64, 0.7071_f64, 2.4_f64)
+    } else {
+        let az_rad = sun_azimuth_deg.to_radians();
+        let alt_rad = sun_altitude_deg.to_radians();
+        let cos_alt = alt_rad.cos();
+        (
+            az_rad.sin() * cos_alt,
+            az_rad.cos() * cos_alt,
+            alt_rad.sin(),
+            if z_factor.is_finite() && z_factor > 0.0 {
+                z_factor
+            } else {
+                2.4
+            },
+        )
+    };
 
     for r in 0..out_size {
         let r_prev = r.saturating_sub(1);
@@ -147,12 +169,12 @@ pub fn generate_hillshade_rgba_into(
                 0.0
             };
 
-            let nx = -dzdx * EXAGGERATION;
-            let ny = -dzdy * EXAGGERATION;
+            let nx = -dzdx * exaggeration;
+            let ny = -dzdy * exaggeration;
             let nz = 1.0;
             let len_n = (nx * nx + ny * ny + nz * nz).sqrt();
 
-            let dot = (nx * LX + ny * LY + nz * LZ) / len_n;
+            let dot = (nx * lx + ny * ly + nz * lz) / len_n;
             let shade = (0.44 + 0.56 * dot).clamp(0.22, 1.0);
 
             let [r_base, g_base, b_base] = compute_hillshade_hypsometric_rgb(z);
@@ -166,6 +188,42 @@ pub fn generate_hillshade_rgba_into(
             out_rgba[out_idx + 3] = 255;
         }
     }
+
+    needed_rgba
+}
+
+/// Rasterizes a square `out_size x out_size` RGBA hillshade image (`out_size * out_size * 4` bytes)
+/// from a North-up DEM raster using standard NW illumination (315° azimuth, 45° altitude, 2.4x Z).
+#[allow(clippy::too_many_arguments)]
+pub fn generate_hillshade_rgba_into(
+    dem: &[f32],
+    dem_cols: usize,
+    dem_rows: usize,
+    out_size: usize,
+    min_x: f64,
+    max_x: f64,
+    min_y: f64,
+    max_y: f64,
+    fallback_min_elev_m: f64,
+    elev_scratch: &mut Vec<f64>,
+    out_rgba: &mut [u8],
+) {
+    let _ = generate_hillshade_rgba_with_sun_into(
+        dem,
+        dem_cols,
+        dem_rows,
+        out_size,
+        min_x,
+        max_x,
+        min_y,
+        max_y,
+        fallback_min_elev_m,
+        315.0,
+        45.0,
+        2.4,
+        elev_scratch,
+        out_rgba,
+    );
 }
 
 /// Allocates and returns a flat `out_size * out_size * 4` RGBA buffer.

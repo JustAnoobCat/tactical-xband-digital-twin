@@ -27,9 +27,11 @@ import {
   type OfflinePmtilesSourceInfo,
 } from '../core/offlineWorldBasemap.ts';
 import {
+  enumerateTilesForBbox,
   getOfflineCachedTileStats,
   clearOfflineCachedTiles,
   downloadOfflineRegionTiles,
+  type BoundingBox,
 } from '../core/offlineTileDownloader.ts';
 
 export function initTerrainUploadController(ctx: AppContext): void {
@@ -48,6 +50,7 @@ export function initTerrainUploadController(ctx: AppContext): void {
     const btnUnload = $('btn-unload-custom-dem');
     if (btnCancel) btnCancel.hidden = !loading;
     if (btnUnload) btnUnload.hidden = !loaded;
+    actions.syncTheaterScenarioCard?.();
   }
 
   function sendCustomDemZeroCopy(elevations: Float32Array, metadata: DemGeographicMetadata): void {
@@ -871,13 +874,137 @@ export function initTerrainUploadController(ctx: AppContext): void {
 
   let activeSatDownloadAbortController: AbortController | null = null;
 
+  function resolveDepthZoomRange(depth: string): { minZ: number; maxZ: number } {
+    if (depth === 'regional') return { minZ: 6, maxZ: 12 };
+    if (depth === 'highres') return { minZ: 8, maxZ: 15 };
+    return { minZ: 6, maxZ: 14 };
+  }
+
+  function getVisibleGeographicBounds(): { west: number; south: number; east: number; north: number } {
+    if (state.terrainMapMode === 'maplibre' && state.mapLibreInstance && state.mapLibreInitialized) {
+      try {
+        const b = state.mapLibreInstance.getBounds();
+        if (b) {
+          const south = Math.max(-85, Math.min(85, b.getSouth()));
+          const north = Math.max(-85, Math.min(85, b.getNorth()));
+          const west = Math.max(-180, Math.min(180, b.getWest()));
+          const east = Math.max(-180, Math.min(180, b.getEast()));
+          if (
+            Number.isFinite(south) &&
+            Number.isFinite(north) &&
+            Number.isFinite(west) &&
+            Number.isFinite(east) &&
+            north > south &&
+            east > west
+          ) {
+            return { west, south, east, north };
+          }
+        }
+      } catch {
+        // Fall through to radar/DEM bounds
+      }
+    }
+
+    const rCvs = radarCanvas || $<HTMLCanvasElement>('radar-canvas');
+    const w = rCvs?.parentElement?.clientWidth || rCvs?.clientWidth || 800;
+    const h = rCvs?.parentElement?.clientHeight || rCvs?.clientHeight || 600;
+    if (typeof actions.screenToWorld === 'function' && w >= 40 && h >= 40) {
+      const corners = [
+        actions.screenToWorld(0, 0, w, h),
+        actions.screenToWorld(w, 0, w, h),
+        actions.screenToWorld(0, h, w, h),
+        actions.screenToWorld(w, h, w, h),
+      ];
+      let minLat = Number.POSITIVE_INFINITY;
+      let maxLat = Number.NEGATIVE_INFINITY;
+      let minLon = Number.POSITIVE_INFINITY;
+      let maxLon = Number.NEGATIVE_INFINITY;
+      for (const pt of corners) {
+        const geo = mainTerrainEngine.worldToLatLon(pt.x, pt.y);
+        if (Number.isFinite(geo.latDeg) && Number.isFinite(geo.lonDeg)) {
+          if (geo.latDeg < minLat) minLat = geo.latDeg;
+          if (geo.latDeg > maxLat) maxLat = geo.latDeg;
+          if (geo.lonDeg < minLon) minLon = geo.lonDeg;
+          if (geo.lonDeg > maxLon) maxLon = geo.lonDeg;
+        }
+      }
+      if (
+        Number.isFinite(minLat) &&
+        Number.isFinite(maxLat) &&
+        Number.isFinite(minLon) &&
+        Number.isFinite(maxLon) &&
+        maxLat > minLat &&
+        maxLon > minLon
+      ) {
+        return {
+          west: Math.max(-180, Math.min(180, minLon)),
+          south: Math.max(-85, Math.min(85, minLat)),
+          east: Math.max(-180, Math.min(180, maxLon)),
+          north: Math.max(-85, Math.min(85, maxLat)),
+        };
+      }
+    }
+
+    const meta =
+      mainTerrainEngine?.demMetadata ??
+      (mainTerrainEngine?.activeBiomeId ? BIOME_DEM_METADATA[mainTerrainEngine.activeBiomeId] : undefined);
+    const boundsLike = state.activeTerrainBounds;
+    const cLat =
+      (meta && Number.isFinite(meta.centerLatDeg) ? meta.centerLatDeg : undefined) ??
+      (boundsLike && Number.isFinite(boundsLike.centerLatDeg) ? boundsLike.centerLatDeg : undefined) ??
+      34.5;
+    const cLon =
+      (meta && Number.isFinite(meta.centerLonDeg) ? meta.centerLonDeg : undefined) ??
+      (boundsLike && Number.isFinite(boundsLike.centerLonDeg) ? boundsLike.centerLonDeg : undefined) ??
+      76.5;
+    const halfH = (meta && Number.isFinite(meta.halfHeightM) ? meta.halfHeightM : boundsLike?.halfHeightM) ?? 15000;
+    const halfW = (meta && Number.isFinite(meta.halfWidthM) ? meta.halfWidthM : boundsLike?.halfWidthM) ?? 15000;
+    const cosLat = Math.max(0.1, Math.cos((cLat * Math.PI) / 180));
+    const dLat = Math.min(1.5, Math.max(0.05, halfH / 111000));
+    const dLon = Math.min(1.5, Math.max(0.05, halfW / (111000 * cosLat)));
+    return {
+      west: Math.max(-180, cLon - dLon),
+      south: Math.max(-85, cLat - dLat),
+      east: Math.min(180, cLon + dLon),
+      north: Math.min(85, cLat + dLat),
+    };
+  }
+
+  function refreshOfflineTilesPopoverEstimate(): void {
+    const boundsEl = $('offline-tiles-bounds-readout');
+    const estEl = $('offline-tiles-estimate');
+    const depthEl = $<HTMLSelectElement>('offline-tiles-depth');
+    if (!boundsEl && !estEl) return;
+
+    const vb = getVisibleGeographicBounds();
+    if (boundsEl) {
+      boundsEl.textContent = `${vb.south.toFixed(2)}°–${vb.north.toFixed(2)}°N · ${vb.west.toFixed(2)}°–${vb.east.toFixed(2)}°E`;
+    }
+    if (estEl) {
+      const { minZ, maxZ } = resolveDepthZoomRange(depthEl?.value || 'tactical');
+      const bbox: BoundingBox = {
+        minLat: vb.south,
+        maxLat: vb.north,
+        minLon: vb.west,
+        maxLon: vb.east,
+      };
+      const enumRes = enumerateTilesForBbox(bbox, minZ, maxZ, 500);
+      const estMb = Math.max(0.1, (enumRes.tiles.length * 24) / 1024).toFixed(1);
+      estEl.textContent = `${enumRes.tiles.length}${enumRes.truncated ? '+' : ''} tiles (Z${minZ}–Z${maxZ} · ~${estMb} MB)`;
+    }
+  }
+
   async function syncOfflineSatStatsUi(): Promise<void> {
     try {
       const stats = await getOfflineCachedTileStats();
+      const mb = (stats.totalBytes / (1024 * 1024)).toFixed(1);
       const counterEl = $('offline-sat-tile-counter');
       if (counterEl) {
-        const mb = (stats.totalBytes / (1024 * 1024)).toFixed(1);
         counterEl.textContent = `${stats.tileCount} tile${stats.tileCount === 1 ? '' : 's'} cached (${mb} MB)`;
+      }
+      const clearPopBtn = $('btn-popover-clear-tiles');
+      if (clearPopBtn) {
+        clearPopBtn.textContent = `Clear Offline Cache (${stats.tileCount} tiles · ${mb} MB)`;
       }
       actions.getRadarWorldTileLayer?.()?.setOfflineXyzTileCount?.(stats.tileCount);
     } catch {
@@ -885,90 +1012,75 @@ export function initTerrainUploadController(ctx: AppContext): void {
     }
   }
 
-  async function downloadCurrentOfflineSatArea(): Promise<void> {
-    const depthEl = $<HTMLSelectElement>('offline-sat-zoom-depth');
-    const depth = depthEl?.value || 'tactical';
-    let minZ = 6;
-    let maxZ = 14;
-    if (depth === 'regional') {
-      minZ = 6;
-      maxZ = 12;
-    } else if (depth === 'highres') {
-      minZ = 8;
-      maxZ = 15;
+  function setOfflineDownloadProgressUi(text: string, pct: number | null, running: boolean): void {
+    const modalBtn = $<HTMLButtonElement>('btn-download-offline-sat');
+    const modalCancel = $<HTMLButtonElement>('btn-cancel-offline-sat');
+    const modalText = $('offline-sat-progress-text');
+
+    const popBtn = $<HTMLButtonElement>('btn-popover-download-tiles');
+    const popCancel = $<HTMLButtonElement>('btn-popover-cancel-tiles');
+    const popText = $('offline-tiles-progress-text');
+    const popBarWrap = $('offline-tiles-progress-wrap');
+    const popBarFill = $('offline-tiles-progress-fill');
+
+    if (modalBtn) modalBtn.disabled = running;
+    if (modalCancel) modalCancel.hidden = !running;
+    if (modalText) modalText.textContent = text;
+
+    if (popBtn) popBtn.disabled = running;
+    if (popCancel) popCancel.hidden = !running;
+    if (popText) popText.textContent = text;
+    if (popBarWrap) popBarWrap.hidden = pct === null;
+    if (popBarFill && pct !== null) {
+      popBarFill.style.width = `${Math.max(0, Math.min(100, pct)).toFixed(1)}%`;
     }
+  }
 
-    const meta =
-      mainTerrainEngine?.demMetadata ??
-      (mainTerrainEngine?.activeBiomeId ? BIOME_DEM_METADATA[mainTerrainEngine.activeBiomeId] : undefined);
-    const boundsLike = state.activeTerrainBounds;
-    let minLat = 34.2;
-    let maxLat = 34.8;
-    let minLon = 76.2;
-    let maxLon = 76.8;
+  async function downloadCurrentOfflineSatArea(depthSourceId = 'offline-sat-zoom-depth'): Promise<void> {
+    const depthEl = $<HTMLSelectElement>(depthSourceId) || $<HTMLSelectElement>('offline-sat-zoom-depth');
+    const { minZ, maxZ } = resolveDepthZoomRange(depthEl?.value || 'tactical');
+    const vb = getVisibleGeographicBounds();
+    const bounds: BoundingBox = {
+      minLat: vb.south,
+      maxLat: vb.north,
+      minLon: vb.west,
+      maxLon: vb.east,
+    };
 
-    const cLat =
-      (meta && Number.isFinite(meta.centerLatDeg) ? meta.centerLatDeg : undefined) ??
-      (boundsLike && Number.isFinite(boundsLike.centerLatDeg) ? boundsLike.centerLatDeg : undefined);
-    const cLon =
-      (meta && Number.isFinite(meta.centerLonDeg) ? meta.centerLonDeg : undefined) ??
-      (boundsLike && Number.isFinite(boundsLike.centerLonDeg) ? boundsLike.centerLonDeg : undefined);
-
-    if (typeof cLat === 'number' && typeof cLon === 'number') {
-      const halfH = (meta && Number.isFinite(meta.halfHeightM) ? meta.halfHeightM : boundsLike?.halfHeightM) ?? 15000;
-      const halfW = (meta && Number.isFinite(meta.halfWidthM) ? meta.halfWidthM : boundsLike?.halfWidthM) ?? 15000;
-      const cosLat = Math.max(0.1, Math.cos((cLat * Math.PI) / 180));
-      const dLat = Math.min(1.5, Math.max(0.05, halfH / 111000));
-      const dLon = Math.min(1.5, Math.max(0.05, halfW / (111000 * cosLat)));
-      minLat = cLat - dLat;
-      maxLat = cLat + dLat;
-      minLon = cLon - dLon;
-      maxLon = cLon + dLon;
-    }
-
-    const downloadBtn = $<HTMLButtonElement>('btn-download-offline-sat');
-    const cancelBtn = $<HTMLButtonElement>('btn-cancel-offline-sat');
-    const progressText = $('offline-sat-progress-text');
-
-    if (downloadBtn) downloadBtn.disabled = true;
-    if (cancelBtn) cancelBtn.hidden = false;
-    if (progressText) progressText.textContent = 'Enumerating tiles...';
-
+    setOfflineDownloadProgressUi('Enumerating visible area tiles…', 0, true);
     activeSatDownloadAbortController = new AbortController();
 
     try {
       const res = await downloadOfflineRegionTiles({
-        bounds: { minLat, maxLat, minLon, maxLon },
+        bounds,
         minZoom: minZ,
         maxZoom: maxZ,
         maxTiles: 500,
         signal: activeSatDownloadAbortController.signal,
         onProgress: (prog) => {
-          if (progressText) {
-            const mb = (prog.bytesSaved / (1024 * 1024)).toFixed(1);
-            progressText.textContent = `${prog.completed} / ${prog.total} tiles · ${mb} MB`;
-          }
+          const mb = (prog.bytesSaved / (1024 * 1024)).toFixed(1);
+          const pct = prog.total > 0 ? ((prog.completed + prog.failed) / prog.total) * 100 : 100;
+          setOfflineDownloadProgressUi(`${prog.completed} / ${prog.total} tiles · ${mb} MB`, pct, true);
         },
       });
 
-      if (progressText) {
-        if (activeSatDownloadAbortController?.signal.aborted) {
-          progressText.textContent = `Cancelled · ${res.completed} tiles saved`;
-        } else {
-          const mb = (res.bytesSaved / (1024 * 1024)).toFixed(1);
-          progressText.textContent = `Complete · ${res.completed} tiles cached (${mb} MB)`;
-        }
+      if (activeSatDownloadAbortController?.signal.aborted) {
+        setOfflineDownloadProgressUi(`Cancelled · ${res.completed} tiles saved`, null, false);
+      } else {
+        const mb = (res.bytesSaved / (1024 * 1024)).toFixed(1);
+        setOfflineDownloadProgressUi(`Complete · ${res.completed} tiles cached (${mb} MB)`, 100, false);
       }
     } catch (err: any) {
-      if (progressText) {
-        progressText.textContent = `Download stopped: ${err instanceof Error ? err.message : String(err)}`;
-      }
+      setOfflineDownloadProgressUi(
+        `Download stopped: ${err instanceof Error ? err.message : String(err)}`,
+        null,
+        false
+      );
     } finally {
       activeSatDownloadAbortController = null;
-      if (downloadBtn) downloadBtn.disabled = false;
-      if (cancelBtn) cancelBtn.hidden = true;
       await syncOfflineSatStatsUi();
       actions.getRadarWorldTileLayer?.()?.clear?.();
+      actions.markRadarDirty?.();
     }
   }
 
@@ -980,22 +1092,68 @@ export function initTerrainUploadController(ctx: AppContext): void {
   }
 
   async function clearOfflineSatTiles(): Promise<void> {
-    const progressText = $('offline-sat-progress-text');
     try {
       const cleared = await clearOfflineCachedTiles();
-      if (progressText) {
-        progressText.textContent = `Cleared ${cleared} cached tiles`;
-      }
+      setOfflineDownloadProgressUi(`Cleared ${cleared} cached tiles`, null, false);
     } catch (err: any) {
-      if (progressText) {
-        progressText.textContent = `Clear error: ${err?.message || String(err)}`;
-      }
+      setOfflineDownloadProgressUi(`Clear error: ${err?.message || String(err)}`, null, false);
     } finally {
       await syncOfflineSatStatsUi();
       actions.getRadarWorldTileLayer?.()?.clear?.();
+      actions.markRadarDirty?.();
     }
   }
 
+  function initOfflineTilesToolbarPopover(): void {
+    const toggleBtn = $('btn-offline-tiles-popover');
+    const popover = $('offline-tiles-popover');
+    if (!toggleBtn || !popover) return;
+
+    const setOpen = (open: boolean) => {
+      popover.hidden = !open;
+      toggleBtn.classList.toggle('active', open);
+      toggleBtn.setAttribute('aria-expanded', String(open));
+      if (open) {
+        refreshOfflineTilesPopoverEstimate();
+        void syncOfflineSatStatsUi();
+      }
+    };
+
+    toggleBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setOpen(popover.hidden);
+    });
+
+    $('btn-offline-tiles-close')?.addEventListener('click', () => setOpen(false));
+    $('offline-tiles-depth')?.addEventListener('change', () => refreshOfflineTilesPopoverEstimate());
+    $('btn-popover-download-tiles')?.addEventListener('click', () => {
+      void downloadCurrentOfflineSatArea('offline-tiles-depth');
+    });
+    $('btn-popover-cancel-tiles')?.addEventListener('click', () => cancelOfflineSatDownload());
+    $('btn-popover-clear-tiles')?.addEventListener('click', () => {
+      void clearOfflineSatTiles();
+    });
+    $('btn-popover-load-pmtiles')?.addEventListener('click', () => {
+      setOpen(false);
+      $('pmtilesFileInput')?.click();
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !popover.hidden) {
+        setOpen(false);
+      }
+    });
+
+    document.addEventListener('pointerdown', (e) => {
+      if (popover.hidden) return;
+      const target = e.target as Node | null;
+      if (target && !popover.contains(target) && !toggleBtn.contains(target)) {
+        setOpen(false);
+      }
+    });
+  }
+
+  initOfflineTilesToolbarPopover();
   void discoverTauriOfflinePmtiles();
   void syncOfflineSatStatsUi();
 
@@ -1015,6 +1173,7 @@ export function initTerrainUploadController(ctx: AppContext): void {
     decodeTileFile,
     loadPmtilesArchiveFile,
     unloadPmtilesArchive,
+    getVisibleGeographicBounds,
     syncOfflineSatStatsUi,
     downloadCurrentOfflineSatArea,
     cancelOfflineSatDownload,

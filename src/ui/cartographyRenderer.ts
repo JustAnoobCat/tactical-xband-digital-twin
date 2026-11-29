@@ -35,6 +35,9 @@ export interface CartographicOverlayParams {
   readonly height: number;
   readonly metersPerPixel: number;
   readonly showMgrsGrid?: boolean;
+  readonly showCompassRose?: boolean;
+  readonly showScaleBar?: boolean;
+  readonly showZoomBadge?: boolean;
   readonly cvdMode?: CanvasCvdMode;
   readonly biomeId?: BiomeId;
   readonly originLatDeg?: number;
@@ -277,164 +280,169 @@ export function drawCartographicOverlays(
   }
 
   // ==========================================================================
-  // 2. True North Compass Rose (Top-Right)
+  // 2. True North Compass Rose (Top-Right, optional when DOM compass active)
   // ==========================================================================
-  const roseX = w - 42;
-  const roseY = 46;
-  const roseR = 15;
+  if (params.showCompassRose !== false) {
+    const roseX = w - 42;
+    const roseY = 46;
+    const roseR = 15;
 
-  ctx.beginPath();
-  ctx.arc(roseX, roseY, roseR + 3, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(8, 10, 13, 0.75)';
-  ctx.fill();
-  ctx.strokeStyle = palette.gridMajor;
-  ctx.lineWidth = 1;
-  ctx.stroke();
-
-  // Cardinal cross ticks
-  ctx.strokeStyle = palette.axisStroke;
-  ctx.beginPath();
-  ctx.moveTo(roseX, roseY - roseR);
-  ctx.lineTo(roseX, roseY + roseR);
-  ctx.moveTo(roseX - roseR, roseY);
-  ctx.lineTo(roseX + roseR, roseY);
-  ctx.stroke();
-
-  // North pointer arrow (Upper arrowhead)
-  ctx.beginPath();
-  ctx.moveTo(roseX, roseY - roseR - 1);
-  ctx.lineTo(roseX + 4, roseY - 2);
-  ctx.lineTo(roseX, roseY);
-  ctx.closePath();
-  ctx.fillStyle = palette.accent;
-  ctx.fill();
-
-  ctx.beginPath();
-  ctx.moveTo(roseX, roseY - roseR - 1);
-  ctx.lineTo(roseX - 4, roseY - 2);
-  ctx.lineTo(roseX, roseY);
-  ctx.closePath();
-  ctx.fillStyle = palette.textSecondary;
-  ctx.fill();
-
-  // South pointer (Lower subdued arrowhead)
-  ctx.beginPath();
-  ctx.moveTo(roseX, roseY + roseR + 1);
-  ctx.lineTo(roseX + 3, roseY + 2);
-  ctx.lineTo(roseX, roseY);
-  ctx.closePath();
-  ctx.fillStyle = palette.gridMajor;
-  ctx.fill();
-
-  // North 'N' letter
-  ctx.font = `700 10.5px ${MONO_FONT}`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'bottom';
-  ctx.fillStyle = palette.accent;
-  ctx.fillText('N', roseX, roseY - roseR - 3);
-
-  // ==========================================================================
-  // 3. Dynamic Metric Scale Bar (Bottom-Right, left of Layers button)
-  // ==========================================================================
-  const maxAllowedBarW = w >= 320 ? Math.max(110, Math.min(280, w - 190)) : Math.max(60, w - 160);
-  let scaleStep = computeNiceScaleBarLengthM(mpp, Math.min(180, maxAllowedBarW));
-  if (scaleStep.barWidthPx < 110 && maxAllowedBarW >= 110) {
-    const nextStep = NICE_SCALE_STEPS_M.find(
-      (step) => step / mpp >= 110 && step / mpp <= maxAllowedBarW
-    );
-    if (nextStep !== undefined) {
-      const formatM = (m: number): string => {
-        if (m >= 1000) {
-          const km = m / 1000;
-          return `${km % 1 === 0 ? km.toFixed(0) : km.toFixed(1)} km`;
-        }
-        return `${Math.round(m)} m`;
-      };
-      scaleStep = {
-        stepM: nextStep,
-        barWidthPx: nextStep / mpp,
-        labelFull: formatM(nextStep),
-        labelHalf: formatM(nextStep / 2),
-      };
-    }
-  }
-  const fullUnitSuffix = scaleStep.labelFull.endsWith(' km')
-    ? ' km'
-    : scaleStep.labelFull.endsWith(' m')
-      ? ' m'
-      : '';
-  const halfDisplayLabel =
-    fullUnitSuffix && scaleStep.labelHalf.endsWith(fullUnitSuffix)
-      ? scaleStep.labelHalf.slice(0, -fullUnitSuffix.length)
-      : scaleStep.labelHalf;
-  const barW = scaleStep.barWidthPx;
-  const barH = 5;
-  const padX = 14;
-  const padY = 16;
-  const barX = Math.max(24, Math.round(w - 146 - barW - padX));
-  const barY = h - 22;
-
-  // Backdrop pill
-  ctx.fillStyle = 'rgba(8, 10, 13, 0.85)';
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
-  ctx.lineWidth = 1;
-  ctx.fillRect(barX - padX, barY - padY, barW + padX * 2, barH + padY + 4);
-  ctx.strokeRect(barX - padX, barY - padY, barW + padX * 2, barH + padY + 4);
-
-  // Alternating segments
-  const halfW = barW / 2;
-
-  // Segment 1 (Left 0..50%): Accent solid
-  ctx.fillStyle = palette.accent;
-  ctx.fillRect(barX, barY, halfW, barH);
-
-  // Segment 2 (Right 50%..100%): Neutral / cardBg
-  ctx.fillStyle = palette.textPrimary;
-  ctx.fillRect(barX + halfW, barY, halfW, barH);
-
-  // Scale bar outline
-  ctx.strokeStyle = palette.voidBg;
-  ctx.lineWidth = 1;
-  ctx.strokeRect(barX, barY, barW, barH);
-
-  // Scale bar labels (0, Half, Full)
-  ctx.font = `600 10px ${MONO_FONT}`;
-  ctx.fillStyle = palette.textPrimary;
-  ctx.textBaseline = 'bottom';
-
-  ctx.textAlign = 'left';
-  ctx.fillText('0', barX, barY - 2);
-
-  ctx.textAlign = 'center';
-  ctx.fillText(halfDisplayLabel, barX + halfW, barY - 2);
-
-  ctx.textAlign = 'right';
-  ctx.fillText(scaleStep.labelFull, barX + barW, barY - 2);
-
-  // ==========================================================================
-  // 4. Crisp Web Mercator Zoom Level Badge alongside Scale Bar
-  // ==========================================================================
-  const zoomZ = computeWebMercatorZoomLevel(mpp, originLatDeg ?? GEODESY_ORIGIN_LAT_DEG);
-  const zoomLabel = formatZoomBadgeLabel(zoomZ, params.nativeMaxZoom ?? 15);
-  ctx.font = `600 10px ${MONO_FONT}`;
-  const labelW =
-    typeof ctx.measureText === 'function' ? ctx.measureText(zoomLabel).width : zoomLabel.length * 6;
-  const zoomTextW = Math.max(54, labelW || zoomLabel.length * 6);
-  const zoomPillW = Math.round(zoomTextW + 14);
-  const zoomPillH = barH + padY + 4;
-  const zoomPillX = barX - padX - zoomPillW - 8;
-  const zoomPillY = barY - padY;
-  if (zoomPillX >= 56) {
-    ctx.fillStyle = 'rgba(8, 10, 13, 0.85)';
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
+    ctx.beginPath();
+    ctx.arc(roseX, roseY, roseR + 3, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(8, 10, 13, 0.75)';
+    ctx.fill();
+    ctx.strokeStyle = palette.gridMajor;
     ctx.lineWidth = 1;
-    ctx.fillRect(zoomPillX, zoomPillY, zoomPillW, zoomPillH);
-    ctx.strokeRect(zoomPillX, zoomPillY, zoomPillW, zoomPillH);
+    ctx.stroke();
 
+    // Cardinal cross ticks
+    ctx.strokeStyle = palette.axisStroke;
+    ctx.beginPath();
+    ctx.moveTo(roseX, roseY - roseR);
+    ctx.lineTo(roseX, roseY + roseR);
+    ctx.moveTo(roseX - roseR, roseY);
+    ctx.lineTo(roseX + roseR, roseY);
+    ctx.stroke();
+
+    // North pointer arrow (Upper arrowhead)
+    ctx.beginPath();
+    ctx.moveTo(roseX, roseY - roseR - 1);
+    ctx.lineTo(roseX + 4, roseY - 2);
+    ctx.lineTo(roseX, roseY);
+    ctx.closePath();
     ctx.fillStyle = palette.accent;
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(roseX, roseY - roseR - 1);
+    ctx.lineTo(roseX - 4, roseY - 2);
+    ctx.lineTo(roseX, roseY);
+    ctx.closePath();
+    ctx.fillStyle = palette.textSecondary;
+    ctx.fill();
+
+    // South pointer (Lower subdued arrowhead)
+    ctx.beginPath();
+    ctx.moveTo(roseX, roseY + roseR + 1);
+    ctx.lineTo(roseX + 3, roseY + 2);
+    ctx.lineTo(roseX, roseY);
+    ctx.closePath();
+    ctx.fillStyle = palette.gridMajor;
+    ctx.fill();
+
+    // North 'N' letter
+    ctx.font = `700 10.5px ${MONO_FONT}`;
     ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(zoomLabel, zoomPillX + zoomPillW * 0.5, zoomPillY + zoomPillH * 0.5 + 0.5);
+    ctx.textBaseline = 'bottom';
+    ctx.fillStyle = palette.accent;
+    ctx.fillText('N', roseX, roseY - roseR - 3);
+  }
+
+  // ==========================================================================
+  // 3. Dynamic Metric Scale Bar & Zoom Badge (optional when DOM footer dock active)
+  // ==========================================================================
+  if (params.showScaleBar !== false || params.showZoomBadge !== false) {
+    const maxAllowedBarW = w >= 320 ? Math.max(110, Math.min(280, w - 190)) : Math.max(60, w - 160);
+    let scaleStep = computeNiceScaleBarLengthM(mpp, Math.min(180, maxAllowedBarW));
+    if (scaleStep.barWidthPx < 110 && maxAllowedBarW >= 110) {
+      const nextStep = NICE_SCALE_STEPS_M.find(
+        (step) => step / mpp >= 110 && step / mpp <= maxAllowedBarW
+      );
+      if (nextStep !== undefined) {
+        const formatM = (m: number): string => {
+          if (m >= 1000) {
+            const km = m / 1000;
+            return `${km % 1 === 0 ? km.toFixed(0) : km.toFixed(1)} km`;
+          }
+          return `${Math.round(m)} m`;
+        };
+        scaleStep = {
+          stepM: nextStep,
+          barWidthPx: nextStep / mpp,
+          labelFull: formatM(nextStep),
+          labelHalf: formatM(nextStep / 2),
+        };
+      }
+    }
+    const fullUnitSuffix = scaleStep.labelFull.endsWith(' km')
+      ? ' km'
+      : scaleStep.labelFull.endsWith(' m')
+        ? ' m'
+        : '';
+    const halfDisplayLabel =
+      fullUnitSuffix && scaleStep.labelHalf.endsWith(fullUnitSuffix)
+        ? scaleStep.labelHalf.slice(0, -fullUnitSuffix.length)
+        : scaleStep.labelHalf;
+    const barW = scaleStep.barWidthPx;
+    const barH = 5;
+    const padX = 14;
+    const padY = 16;
+    const barX = Math.max(24, Math.round(w - 146 - barW - padX));
+    const barY = h - 22;
+
+    if (params.showScaleBar !== false) {
+      // Backdrop pill
+      ctx.fillStyle = 'rgba(8, 10, 13, 0.85)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+      ctx.lineWidth = 1;
+      ctx.fillRect(barX - padX, barY - padY, barW + padX * 2, barH + padY + 4);
+      ctx.strokeRect(barX - padX, barY - padY, barW + padX * 2, barH + padY + 4);
+
+      // Alternating segments
+      const halfW = barW / 2;
+
+      // Segment 1 (Left 0..50%): Accent solid
+      ctx.fillStyle = palette.accent;
+      ctx.fillRect(barX, barY, halfW, barH);
+
+      // Segment 2 (Right 50%..100%): Neutral / cardBg
+      ctx.fillStyle = palette.textPrimary;
+      ctx.fillRect(barX + halfW, barY, halfW, barH);
+
+      // Scale bar outline
+      ctx.strokeStyle = palette.voidBg;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(barX, barY, barW, barH);
+
+      // Scale bar labels (0, Half, Full)
+      ctx.font = `600 10px ${MONO_FONT}`;
+      ctx.fillStyle = palette.textPrimary;
+      ctx.textBaseline = 'bottom';
+
+      ctx.textAlign = 'left';
+      ctx.fillText('0', barX, barY - 2);
+
+      ctx.textAlign = 'center';
+      ctx.fillText(halfDisplayLabel, barX + halfW, barY - 2);
+
+      ctx.textAlign = 'right';
+      ctx.fillText(scaleStep.labelFull, barX + barW, barY - 2);
+    }
+
+    if (params.showZoomBadge !== false) {
+      const zoomZ = computeWebMercatorZoomLevel(mpp, originLatDeg ?? GEODESY_ORIGIN_LAT_DEG);
+      const zoomLabel = formatZoomBadgeLabel(zoomZ, params.nativeMaxZoom ?? 15);
+      ctx.font = `600 10px ${MONO_FONT}`;
+      const labelW =
+        typeof ctx.measureText === 'function' ? ctx.measureText(zoomLabel).width : zoomLabel.length * 6;
+      const zoomTextW = Math.max(54, labelW || zoomLabel.length * 6);
+      const zoomPillW = Math.round(zoomTextW + 14);
+      const zoomPillH = barH + padY + 4;
+      const zoomPillX = barX - padX - zoomPillW - 8;
+      const zoomPillY = barY - padY;
+      if (zoomPillX >= 56) {
+        ctx.fillStyle = 'rgba(8, 10, 13, 0.85)';
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
+        ctx.lineWidth = 1;
+        ctx.fillRect(zoomPillX, zoomPillY, zoomPillW, zoomPillH);
+        ctx.strokeRect(zoomPillX, zoomPillY, zoomPillW, zoomPillH);
+
+        ctx.fillStyle = palette.accent;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(zoomLabel, zoomPillX + zoomPillW * 0.5, zoomPillY + zoomPillH * 0.5 + 0.5);
+      }
+    }
   }
 
   ctx.restore();

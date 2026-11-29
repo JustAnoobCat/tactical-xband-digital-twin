@@ -32,6 +32,7 @@ export function initViewModeAnd3dController(ctx: AppContext): void {
   let mapLibreDepsPromise: Promise<MapLibreDependenciesBundle> | null = null;
   let threeSelectedThisClick = false;
   let lastSweepWallMs = 0;
+  let lastCommWallMs = 0;
   let lastRadarDrawMs = 0;
   const wiredElements = new WeakSet<HTMLElement>();
 
@@ -232,6 +233,16 @@ export function initViewModeAnd3dController(ctx: AppContext): void {
           maxPixelRatio: 2,
           powerPreference: 'high-performance',
           clearColor: 0x080c10,
+          onGpuBackendChange: (backend) => {
+            actions.getSystemHealthHud().update({
+              frame: state.latestTelemetry,
+              gpuBackend: backend,
+            });
+          },
+        });
+        actions.getSystemHealthHud().update({
+          frame: state.latestTelemetry,
+          gpuBackend: state.threeController.getActiveGpuBackend(),
         });
         state.threeController.setSelectedNode(state.selectedNodeId);
         state.threeController.onNodeSelected((nodeId: number) => {
@@ -635,6 +646,7 @@ export function initViewModeAnd3dController(ctx: AppContext): void {
         state.pendingThreeRecenter = false;
       }
       actions.syncZoomHudReadout?.();
+      actions.syncCompassWidget?.();
       scheduleAnimationLoop();
     } else {
       actions.updateRadarCursorReadout(0, 0, false);
@@ -684,6 +696,7 @@ export function initViewModeAnd3dController(ctx: AppContext): void {
             state.mapLibreInstance?.resize();
             actions.updateMapLibreOverlay();
             actions.syncMapLibreCameraFromRadarState(0);
+            actions.syncCompassWidget?.();
             actions.drawRadar();
           });
         } else {
@@ -696,6 +709,7 @@ export function initViewModeAnd3dController(ctx: AppContext): void {
             mapLibreStage.hidden = true;
             mapLibreStage.style.display = 'none';
           }
+          actions.syncCompassWidget?.();
           actions.drawRadar();
         }
       }
@@ -710,6 +724,7 @@ export function initViewModeAnd3dController(ctx: AppContext): void {
     state.animationLoopRafId = null;
     if (typeof document !== 'undefined' && document.hidden) {
       lastSweepWallMs = 0;
+      lastCommWallMs = 0;
       return;
     }
     try {
@@ -718,6 +733,11 @@ export function initViewModeAnd3dController(ctx: AppContext): void {
       const isSelectMenuDeferActive = nowPerf < (state.selectInteractionUntilMs || 0);
       const simTimelineController = state.simTimelineController;
       const isPlayingHistory = Boolean(simTimelineController?.isPlayingHistory);
+      const isHistoricalInspecting = Boolean(simTimelineController?.isHistoricalInspecting);
+      const isSteppedPlaying =
+        dataCommVisualizer.getPlaybackMode() === 'stepped' &&
+        dataCommVisualizer.getSteppedLifecycle() === 'playing' &&
+        !dataCommVisualizer.isVisualPaused();
       const stageViewMode = state.stageViewMode;
       const is3dMode = stageViewMode === '3d';
       const allowSecondaryRedraw =
@@ -730,6 +750,20 @@ export function initViewModeAnd3dController(ctx: AppContext): void {
         lastSweepWallMs = now;
       } else {
         lastSweepWallMs = 0;
+      }
+
+      if (state.latestTelemetry && dataCommVisualizer.getActiveSnapshot() === null) {
+        dataCommVisualizer.ingestLiveTelemetry(state.latestTelemetry);
+      }
+      const shouldAdvanceComm =
+        isSteppedPlaying || (isHistoricalInspecting ? isPlayingHistory : !state.isPaused);
+      if (shouldAdvanceComm) {
+        const dtCommMs = lastCommWallMs > 0 ? Math.min(100, Math.max(0, now - lastCommWallMs)) : 0;
+        dataCommVisualizer.tickPlayback(dtCommMs, state.currentSimSpeed || 1.0, false);
+        lastCommWallMs = now;
+      } else {
+        dataCommVisualizer.tickPlayback(0, state.currentSimSpeed || 1.0, true);
+        lastCommWallMs = 0;
       }
 
       if (simTimelineController) {
@@ -762,7 +796,7 @@ export function initViewModeAnd3dController(ctx: AppContext): void {
         if (activeTab) {
           if (
             activeTab.id === 'tab-scheduler' &&
-            (state.schedulerNeedsRender || isPlayingHistory || !state.isPaused)
+            (state.schedulerNeedsRender || isPlayingHistory || isSteppedPlaying || !state.isPaused)
           ) {
             actions.drawWaterfall();
             if (state.latestTelemetry) {
@@ -808,6 +842,8 @@ export function initViewModeAnd3dController(ctx: AppContext): void {
         }
       } else {
         state.lastTimelineAnimTimeMs = 0;
+        lastSweepWallMs = 0;
+        lastCommWallMs = 0;
         if (
           state.stageViewMode === '3d' &&
           state.threeController &&

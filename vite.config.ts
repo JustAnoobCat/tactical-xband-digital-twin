@@ -20,6 +20,13 @@ export default defineConfig({
     host: "0.0.0.0",
   },
 
+  optimizeDeps: {
+    include: [
+      "three",
+      "three/examples/jsm/controls/OrbitControls.js",
+    ],
+  },
+
   worker: {
     format: "es",
   },
