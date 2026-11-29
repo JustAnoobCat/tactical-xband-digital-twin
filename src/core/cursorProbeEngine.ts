@@ -202,7 +202,12 @@ export function evaluateCursorRfProbe(
     ? probePosEnu[1]
     : (probePosEnu.yM ?? probePosEnu.y ?? 0.0);
 
-  const zGround = getElevationAt(xP, yP);
+  const effRf = rfConfig ?? DEFAULT_PROBE_RF_CONFIG;
+  const effEnv = envConfig ?? DEFAULT_PROBE_ENV_CONFIG;
+  const effWavelengthM = effRf.wavelengthM > 0 ? effRf.wavelengthM : DEFAULT_X_BAND_WAVELENGTH_M;
+
+  const rawGroundZ = getElevationAt(xP, yP);
+  const zGround = Number.isFinite(rawGroundZ) ? rawGroundZ : 0.0;
   const hMast = Math.max(0.1, mastHeightM);
   const zAnt = zGround + hMast;
 
@@ -245,6 +250,9 @@ export function evaluateCursorRfProbe(
     const sx = xP + u * dx;
     const sy = yP + u * dy;
     const zDem = getElevationAt(sx, sy);
+    if (!Number.isFinite(zDem)) {
+      continue;
+    }
 
     // 4/3 Earth curvature bulge along chord & effective terrain elevation
     const chordBulgeM = computeEarthBulgeM(sM, dHorizM - sM, DEFAULT_K_FACTOR, DEFAULT_EARTH_RADIUS_M);
@@ -265,7 +273,7 @@ export function evaluateCursorRfProbe(
     const intrusionM = effTerrainZ - rayZ;
     const d1 = Math.max(1.0, sM);
     const d2 = Math.max(1.0, dHorizM - sM);
-    const nu = intrusionM * Math.sqrt((2.0 / DEFAULT_X_BAND_WAVELENGTH_M) * (1.0 / d1 + 1.0 / d2));
+    const nu = intrusionM * Math.sqrt((2.0 / effWavelengthM) * (1.0 / d1 + 1.0 / d2));
     if (nu > maxNu) {
       maxNu = nu;
     }
@@ -305,10 +313,8 @@ export function evaluateCursorRfProbe(
   const azRatio = offBoresightDeg / PROBE_LINK_BUDGET.hpbwAzDeg;
   const rollOffLossDb = Math.min(12.0 * azRatio * azRatio, PROBE_LINK_BUDGET.maxRollOffDb);
 
-  // 6. Canonical 8.0 GHz Link Budget Calculation via LinkBudgetEngine
-  const effRf = rfConfig ?? DEFAULT_PROBE_RF_CONFIG;
-  const effEnv = envConfig ?? DEFAULT_PROBE_ENV_CONFIG;
-  const diffLossDb = isLos ? 0.0 : Math.max(0.0, computeP526DiffractionDb(maxNu));
+  // 6. Canonical Link Budget Calculation via LinkBudgetEngine (includes grazing diffraction -0.78 < nu < 0)
+  const diffLossDb = maxNu > -0.78 ? Math.max(0.0, computeP526DiffractionDb(maxNu)) : 0.0;
   const linkStatus = PROBE_LINK_ENGINE.evaluateLink({
     nodeType: 'soldier',
     slantRangeM: Math.max(1.0, d3dM),

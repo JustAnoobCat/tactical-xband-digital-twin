@@ -262,7 +262,7 @@ Predictive Tac-TAD ($\\Phi_{\\text{evac}} \\ge 1.0$) & ${tacGoodputMbps.toFixed(
 \\bottomrule
 \\end{tabular}
 \\vspace{1ex}
-{\\footnotesize \\raggedright \\textbf{Provenance:} Simulation Frame \\#${frameIndex} ($t = ${simTimeS.toFixed(2)}\\text{ s}$). DEM error $\\sigma = ${demErrorM.toFixed(1)}\\text{ m}$, Traffic scale $k_{\\text{traffic}} = ${trafficScale.toFixed(2)}\\times$, Effective Earth radius factor $K = ${earthRadiusFactorK.toFixed(2)}.\\par}
+{\\footnotesize \\raggedright \\textbf{Provenance:} Simulation Frame \\#${frameIndex} ($t = ${simTimeS.toFixed(2)}\\text{ s}$). DEM error $\\sigma = ${demErrorM.toFixed(1)}\\text{ m}$, Traffic scale $k_{\\text{traffic}} = ${trafficScale.toFixed(2)}\\times$, Effective Earth radius factor $K = ${earthRadiusFactorK.toFixed(2)}$.\\par}
 \\end{table}`;
 }
 
@@ -315,7 +315,7 @@ export function generateExperimentDossierMarkdown(snapshot: ExperimentDossierSna
 | **Carrier Frequency** | 8.0 GHz (X-Band) | ITU-R P.526-15 Multi-Knife-Edge Diffraction |
 | **Topography & Elevation** | 512x512 AWS Terrarium Ladakh DEM (~360 m x 434 m/px; native SRTM1/SRTM3 .hgt import supported) | Ladakh Alpine Complex Relief |
 | **DEM Lookahead Uncertainty** | $\\sigma_{\\text{DEM}} = ${demErrorM.toFixed(1)}\\text{ m}$ | Zero-Mean Gaussian Perturbation |
-| **Traffic Multiplier** | ${trafficScale.toFixed(2)}$\\times | 3GPP TS 23.501 5QI Multi-Bearer Traffic |
+| **Traffic Multiplier** | $${trafficScale.toFixed(2)}\\times$ | 3GPP TS 23.501 5QI Multi-Bearer Traffic |
 | **Atmospheric Refractivity Factor** | $K = ${earthRadiusFactorK.toFixed(3)}$ | ITU-R P.834-9 Effective Earth Radius ($4/3$ Standard) |
 | **Electronic Warfare Contested Jammer** | ${jammerEnabled ? 'ENABLED' : 'DISABLED'} | 40 dBW ERP Inverse-Square Interference |
 | **Active 2-Hop Tactical Ridge Relay** | ${activeRelayEnabled ? 'ENABLED' : 'DISABLED'} | Harmonic Capacity $R_{\\text{DF}} = \\frac{R_1 R_2}{R_1 + R_2}$ |
@@ -349,7 +349,7 @@ ${latexBlock}
   - 90th Percentile ($p_{90}$): ${rtProfile.p90Ms.toFixed(2)} ms
   - 95th Percentile ($p_{95}$): ${rtProfile.p95Ms.toFixed(2)} ms
   - 99th Percentile ($p_{99}$): ${rtProfile.p99Ms.toFixed(2)} ms
-  - Maximum Step ($\max$): ${rtProfile.maxMs.toFixed(2)} ms
+  - Maximum Step ($\\max$): ${rtProfile.maxMs.toFixed(2)} ms
   - Sample Mean ($\\mu$): ${rtProfile.meanMs.toFixed(2)} ms
 - **Real-Time Deadline Headroom Margin**: **${rtProfile.headroomPct.toFixed(1)}%**
 - **RFC 3550 Smoothed Inter-Frame Pacing Jitter**: ${rtProfile.rfc3550JitterMs.toFixed(2)} ms

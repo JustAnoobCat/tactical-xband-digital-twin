@@ -754,8 +754,10 @@ export class SpatialSnapshotBuffer {
           isOutage[i] = (flags >> 1) & 1;
           isObstacleBlocked[i] = (flags >> 2) & 1;
           currentState[i] = (flags >> 3) & 7;
-          snrDb[i] = nodeSnrArr[slot] * 0.01;
-          aglM[i] = nodeAglArr[slot] * 0.1;
+          const rawSnr = nodeSnrArr[slot];
+          const rawAgl = nodeAglArr[slot];
+          snrDb[i] = rawSnr === -32768 ? Number.NaN : rawSnr * 0.01;
+          aglM[i] = rawAgl === -32768 ? Number.NaN : rawAgl * 0.1;
           found = true;
           break;
         }

@@ -2412,10 +2412,10 @@ export function initDomEventBindings(ctx: AppContext): { finalizeDomSetup: () =>
 
   function resizeCanvases() {
     const activeTabId = document.querySelector('.tab-content.active')?.id || 'tab-overview';
-    if (state.terrainMapMode === 'maplibre') {
-      state.mapLibreInstance?.resize();
-    } else if ((state.terrainMapMode as string) === '3d') {
+    if (state.stageViewMode === '3d') {
       state.threeController?.handleResize();
+    } else if (state.terrainMapMode === 'maplibre') {
+      state.mapLibreInstance?.resize();
     } else if (radarCanvas) {
       syncCanvasDpr(radarCanvas);
       actions.drawRadar();

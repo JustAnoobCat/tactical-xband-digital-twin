@@ -479,7 +479,7 @@ export function createTerrainToolboxController(deps: TerrainToolboxControllerDep
         targetMode,
         targetAglM: 2.0,
         includeObstacles,
-        txPowerDbm: unitKind === 'mcp' ? 40 : 30,
+        txPowerDbm: unitKind === 'mcp' ? ctx.rfConfig.mcpTxPowerDbm : ctx.rfConfig.soldierTxPowerDbm,
       });
       orbitResult = computeOrbitPersistence(ctx, probeSite.xM, probeSite.yM, aglM, includeObstacles, nodeType);
       sweepResult = computeAltitudeSweep(

@@ -1743,7 +1743,13 @@ const candidateUrls = url
     }
 
     const hasCadObstacles = this.obstacleField.all.length > 0;
-    if (!hasCadObstacles && this.terrainMode === 'real' && this.hasRealDem && this.realDemGrid) {
+    if (
+      !hasCadObstacles &&
+      this.customElevationFn === null &&
+      this.terrainMode === 'real' &&
+      this.hasRealDem &&
+      this.realDemGrid
+    ) {
       const bounds = this.getTerrainBoundsTelemetry();
       const packedRays = new Float64Array(rays.length * 6);
       for (let i = 0; i < rays.length; i++) {
@@ -1777,9 +1783,14 @@ const candidateUrls = url
           const diffLoss = wasmRes[ob + 1];
           const minClear = wasmRes[ob + 2];
           const complete = Number.isFinite(diffLoss) && Number.isFinite(minClear);
+          const dHorizM = Math.max(
+            1.0,
+            Math.hypot(rays[i].acnPos[0] - rays[i].nodePos[0], rays[i].acnPos[1] - rays[i].nodePos[1])
+          );
+          const midpointFresnelM = Math.sqrt(Math.max(1e-9, (rf.wavelengthM * dHorizM) / 4.0));
           out[i] = {
             minClearanceM: minClear,
-            fresnelRadiusM: Number.NaN,
+            fresnelRadiusM: midpointFresnelM,
             diffractionLossDb: diffLoss,
             isLos: complete ? isLos : false,
             isHardShadow: !complete || !isLos,

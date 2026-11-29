@@ -219,6 +219,7 @@ export class SimulationWorkerManager {
     return retained;
   }
 
+  public lastWorkerStepMs: number = 0.0;
   public getLiveAcnPosition(): [number, number, number] {
     const p = this.trajectoryEngine.getAcnPosition(this.simTimeS);
     return [
@@ -643,7 +644,7 @@ export class SimulationWorkerManager {
     this.spatialRevision++;
     this.lookaheadEngine.invalidateAll();
     this.deferredEmergencyQueue.clear();
-    this.refreshObstructionState(this.trajectoryEngine.getAcnPosition(this.simTimeS), this.simTimeS);
+    this.refreshObstructionState(this.getLiveAcnPosition(), this.simTimeS);
     if (recomputeRelay) this.computeRelayAdvisor();
     this.emitProfileFrame();
   }
@@ -667,7 +668,7 @@ export class SimulationWorkerManager {
     this.spatialRevision++;
     this.lookaheadEngine.invalidateAll();
     this.deferredEmergencyQueue.clear();
-    this.refreshObstructionState(this.trajectoryEngine.getAcnPosition(this.simTimeS), this.simTimeS);
+    this.refreshObstructionState(this.getLiveAcnPosition(), this.simTimeS);
     this.initHillshade(512);
     const bounds = this.terrainEngine.getTerrainBoundsTelemetry();
     this.emitHostMessage({ type: 'TERRAIN_BOUNDS_READY', request_id: requestId, bounds });
@@ -689,6 +690,7 @@ export class SimulationWorkerManager {
   }
 
   public tickSimulation(emitTelemetry: boolean = true): void {
+    const tickStartMs = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
     this.simTimeS += FRAME_DT;
     this.frameIndex += 1;
     const t = this.simTimeS;
@@ -885,6 +887,7 @@ export class SimulationWorkerManager {
             this.rfConfig.channelBandwidthHz
           );
           this.aiSkyShepherdDirective = shepherdRes.shepherdDirectiveText;
+          this.skyShepherdTargetOffset = shepherdRes.isShepherdFeasible ? [shepherdRes.deltaXM, shepherdRes.deltaYM, shepherdRes.deltaAltM] : [0, 0, 0];
         }
       }
     }
@@ -931,6 +934,8 @@ export class SimulationWorkerManager {
 
     // Step constellation/mobility physics at exact 50 Hz regardless of UI publish cadence
     this.buildConstellationMobilityTelemetry(acnPos);
+    const tickEndMs = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
+    this.lastWorkerStepMs = Math.max(0.0, tickEndMs - tickStartMs);
 
     // 6. Dispatch frame to main UI thread (publish cadence never alters 50 Hz physics)
     const shouldPublish = emitTelemetry && (
@@ -1622,13 +1627,16 @@ export class SimulationWorkerManager {
           if (buddyRes.buddyNodeId !== null && buddyRes.buddyBitrateMbps > 0 && buddyRes.harmonicRateMbps > 0) {
             const buddyNodeLink = nextLinks.get(buddyRes.buddyNodeId);
             const harmonicRate = buddyRes.harmonicRateMbps;
+            const hop2SinrDb = buddyNodeLink?.sinrDb ?? buddyNodeLink?.snrDb ?? buddyRes.buddySinrDb;
             const buddyRelayedLink: LinkStatus = {
               ...curLs,
               isOutage: false,
               isRelayed: true,
               bitrateMbps: harmonicRate,
               bitrateBps: harmonicRate * 1e6,
-              snrDb: buddyRes.buddySinrDb,
+              spectralEfficiency: (harmonicRate * 1e6) / this.rfConfig.channelBandwidthHz,
+              snrDb: Math.min(buddyRes.buddySinrDb, hop2SinrDb),
+              sinrDb: Math.min(buddyRes.buddySinrDb, hop2SinrDb),
               modcodName: `BUDDY:S${buddyRes.buddyNodeId}`,
               activeSectorId: buddyNodeLink?.activeSectorId ?? curLs.activeSectorId,
             };
@@ -1807,7 +1815,7 @@ export class SimulationWorkerManager {
     for (const [nid, ls] of nextLinks) {
       this.linkStatuses.set(nid, ls);
 
-      if (!isRician || delayMs <= 0) {
+      if (!isRician || delayMs <= 0 || this.rfConfig.mcsMode === 'manual_lock' || this.enableMacPhyFeedback) {
         if (isRician) {
           (ls as any).ollaMarginDb = 0.0;
         }
@@ -1992,7 +2000,7 @@ export class SimulationWorkerManager {
       nodeDirectSnrMap.set(n.nodeId, ls?.snrDb ?? ls?.sinrDb ?? -99.0);
     }
     const vel = this.trajectoryEngine.getAcnVelocity(this.simTimeS);
-    const hdgDeg = ((Math.atan2(vel[1], vel[0]) * 180.0 / Math.PI % 360) + 360) % 360;
+    const hdgDeg = ((Math.atan2(vel[0], vel[1]) * 180.0 / Math.PI % 360) + 360) % 360;
     const stepOut = stepConstellationWorkerSystem({
       acnConstellationCount: this.acnConstellationCount, enableMultiHopManet: this.enableMultiHopManet,
       enableGroundConvoyMobility: this.enableGroundConvoyMobility, windSpeedMs: this.windSpeedMs,
@@ -2003,9 +2011,8 @@ export class SimulationWorkerManager {
       nodePositions, nodeDirectSnrMap, nodeHandoverStates: this.nodeHandoverStates,
       groundConvoyStates: this.groundConvoyStates, uavEnduranceRemainingMin: this.uavEnduranceRemainingMin,
       handoverEventsTotal: this.handoverEventsTotal, dtSec: FRAME_DT,
-      terrain: this.terrainEngine,
-      rfConfig: this.rfConfig,
-      envConfig: this.envConfig,
+      terrain: this.terrainEngine, rfConfig: this.rfConfig, envConfig: this.envConfig,
+      trueAirspeedMps: this.flightConfig.loiterSpeedMps,
     });
     this.uavEnduranceRemainingMin = stepOut.updatedEnduranceMin;
     this.handoverEventsTotal = stepOut.handoverEventsTotal;
@@ -2205,7 +2212,7 @@ export class SimulationWorkerManager {
           return reject(error instanceof Error ? error.message : 'Invalid obstacle set.');
         }
         try {
-          this.refreshObstructionState(this.trajectoryEngine.getAcnPosition(this.simTimeS), this.simTimeS);
+          this.refreshObstructionState(this.getLiveAcnPosition(), this.simTimeS);
         } catch (error) {
           // Refresh is staged; restore geometry if derived-state evaluation unexpectedly fails.
           this.terrainEngine.obstacleField.replace(previousObstacles);
@@ -2244,7 +2251,7 @@ export class SimulationWorkerManager {
           let next: ACNFlightConfig, trajectory: ACNTrajectory;
           try {
             next = new ACNFlightConfig({ ...this.flightConfig, centerXm: xm, centerYm: ym, waypoints: translatedWaypoints });
-            trajectory = createACNTrajectory(next);
+            trajectory = createACNTrajectory(next, this.trajectoryEngine.getKinematicsState(), (x, y) => this.terrainEngine.getElevation(x, y));
           } catch (error) {
             return reject(error instanceof Error ? error.message : 'Invalid trajectory update.');
           }
@@ -2256,10 +2263,12 @@ export class SimulationWorkerManager {
         } else {
           const staticNode = this.nodesStatic.find(n => n.nodeId === nid);
           const tacNode = this.nodesTac.find(n => n.nodeId === nid);
+          const reactiveNode = this.nodesReactive.find(n => n.nodeId === nid);
           if (!staticNode || !tacNode) return reject(`Node ${nid} not found in active simulation.`);
           const terrainMsl = this.terrainEngine.getElevation(xm, ym);
           staticNode.position = [xm, ym, terrainMsl + staticNode.aglM];
           tacNode.position = [xm, ym, terrainMsl + tacNode.aglM];
+          if (reactiveNode) reactiveNode.position = [xm, ym, terrainMsl + reactiveNode.aglM];
           this.nodeRegistry.updateSpatial(nid, xm, ym);
         }
         this.refreshSpatialAndRelay(true);
@@ -2288,7 +2297,7 @@ export class SimulationWorkerManager {
           this.reinitSchedulers();
           this.selectedNodeId = -1;
           this.spatialRevision++;
-          this.refreshObstructionState(this.trajectoryEngine.getAcnPosition(this.simTimeS), this.simTimeS);
+          this.refreshObstructionState(this.getLiveAcnPosition(), this.simTimeS);
           this.computeRelayAdvisor();
           this.emitProfileFrame();
           return result(true);
@@ -2306,7 +2315,7 @@ export class SimulationWorkerManager {
           this.selectedNodeId = 4;
           this.resampleGroundNodeAltitudes();
           this.spatialRevision++;
-          this.refreshObstructionState(this.trajectoryEngine.getAcnPosition(this.simTimeS), this.simTimeS);
+          this.refreshObstructionState(this.getLiveAcnPosition(), this.simTimeS);
           this.computeRelayAdvisor();
           this.emitProfileFrame();
           return result(true);
@@ -2329,30 +2338,27 @@ export class SimulationWorkerManager {
           const terrainMsl = this.terrainEngine.getElevation(12000.0, 8000.0);
           this.nodesStatic[4].position = [12000.0, 8000.0, terrainMsl + this.nodesStatic[4].aglM];
           this.nodesTac[4].position = [12000.0, 8000.0, terrainMsl + this.nodesTac[4].aglM];
+          if (this.nodesReactive[4]) this.nodesReactive[4].position = [12000.0, 8000.0, terrainMsl + this.nodesReactive[4].aglM];
           this.nodeRegistry.updateSpatial(4, 12000.0, 8000.0);
           this.selectedNodeId = 4;
           for (let k = 0; k < 30; k++) {
             this.nodesStatic[4].enqueuePacket(70, this.simTimeS, 1400);
             this.nodesTac[4].enqueuePacket(70, this.simTimeS, 1400);
+            this.nodesReactive[4]?.enqueuePacket(70, this.simTimeS, 1400);
           }
-          this.transferManager.startTransfer(
-            4,
-            'PHOTO',
-            42000,
-            this.simTimeS,
-            false,
-            'PRESET OCCLUSION: Node 4 enqueued 42 KB photo.'
-          );
+          this.transferManager.startTransfer(4, 'PHOTO', 42000, this.simTimeS, false, 'PRESET OCCLUSION: Node 4 enqueued 42 KB photo.');
         } else if (isAmbush) {
           this.envConfig = new EnvironmentConfig({ ...this.envConfig, rainRateMmH: 0.0 });
           this.selectedNodeId = 1;
           for (let k = 0; k < 20; k++) {
             this.nodesStatic[1].enqueuePacket(69, this.simTimeS, 128);
             this.nodesTac[1].enqueuePacket(69, this.simTimeS, 128);
+            this.nodesReactive[1]?.enqueuePacket(69, this.simTimeS, 128);
           }
           for (let k = 0; k < 35; k++) {
             this.nodesStatic[15].enqueuePacket(67, this.simTimeS, 1200);
             this.nodesTac[15].enqueuePacket(67, this.simTimeS, 1200);
+            this.nodesReactive[15]?.enqueuePacket(67, this.simTimeS, 1200);
           }
         } else if (isMonsoon) {
           this.envConfig = new EnvironmentConfig({ ...this.envConfig, rainRateMmH: 35.0 });
@@ -2381,11 +2387,18 @@ export class SimulationWorkerManager {
         this.transferManager.startTransfer(nid, ttype, bytes, this.simTimeS, isBlocked);
         staticNode.injectTraffic(ttype, this.simTimeS);
         tacNode.injectTraffic(ttype, this.simTimeS);
+        this.nodesReactive.find(n => n.nodeId === nid)?.injectTraffic(ttype, this.simTimeS);
         return result(true);
       }
 
       case 'SET_SCIENTIFIC_PARAMS': {
+        const mcsRes = applyMcsConfigUpdate(this.rfConfig, msg as unknown as Record<string, unknown>);
+        if (mcsRes.error) return reject(mcsRes.error);
         const sci = resolveScientificParams(msg, this.envConfig);
+        if (mcsRes.updated) {
+          this.rfConfig = mcsRes.rfConfig;
+          this.lookaheadEngine = new PredictiveLookAheadEngine(this.terrainEngine, this.linkEngine, this.rfConfig, this.envConfig, this.flightConfig, this.trajectoryEngine);
+        }
         if (sci.viewshedEnabled !== undefined) this.viewshedEnabled = sci.viewshedEnabled;
         if (sci.recomputeRelayAdvisor) this.computeRelayAdvisor();
         this.applyRuntimeFeatureFlags(sci);
@@ -2410,40 +2423,27 @@ export class SimulationWorkerManager {
         for (let i = 0; i < this.nodesTac.length; i++) this.nodesTac[i].trafficLoadMultiplier = sci.trafficScale;
         for (let i = 0; i < this.nodesReactive.length; i++) this.nodesReactive[i].trafficLoadMultiplier = sci.trafficScale;
         this.lookaheadEngine.invalidateAll();
-        if (sci.clearSinrHistory) {
-          this.nodeSinrHistory.clear();
-        }
+        if (sci.clearSinrHistory) this.nodeSinrHistory.clear();
         if (
-          sci.needsObstructionRefresh ||
-          sci.enableAirframeShadowing !== undefined ||
-          sci.enableCorrelatedRicianFading !== undefined ||
-          sci.enableMacPhyFeedback !== undefined ||
-          sci.enableDubinsKinematics !== undefined ||
-          sci.viewshedFidelityMode !== undefined ||
-          sci.enableTransportAbr !== undefined ||
-          sci.eccmMode !== undefined ||
-          sci.enableMvdrNullSteering !== undefined
+          mcsRes.updated || sci.needsObstructionRefresh || sci.enableAirframeShadowing !== undefined ||
+          sci.enableCorrelatedRicianFading !== undefined || sci.enableMacPhyFeedback !== undefined ||
+          sci.enableDubinsKinematics !== undefined || sci.viewshedFidelityMode !== undefined ||
+          sci.enableTransportAbr !== undefined || sci.eccmMode !== undefined || sci.enableMvdrNullSteering !== undefined
         ) {
-          this.refreshObstructionState(this.trajectoryEngine.getAcnPosition(this.simTimeS), this.simTimeS);
+          this.refreshObstructionState(this.getLiveAcnPosition(), this.simTimeS);
         }
         return result(true);
       }
 
       case 'SET_VIEWSHED_CONFIG': {
         const v = resolveViewshedConfig(msg, this.envConfig);
-        if (v.viewshedEnabled !== undefined) {
-          this.viewshedEnabled = v.viewshedEnabled;
-        }
-        if (v.recomputeRelayAdvisor) {
-          this.computeRelayAdvisor();
-        }
+        if (v.viewshedEnabled !== undefined) this.viewshedEnabled = v.viewshedEnabled;
+        if (v.recomputeRelayAdvisor) this.computeRelayAdvisor();
         if (v.nextEnvConfig) {
           this.envConfig = v.nextEnvConfig;
           this.lookaheadEngine.setEnvConfig(this.envConfig);
         }
-        if (v.needsObstructionRefresh) {
-          this.refreshObstructionState(this.trajectoryEngine.getAcnPosition(this.simTimeS), this.simTimeS);
-        }
+        if (v.needsObstructionRefresh) this.refreshObstructionState(this.getLiveAcnPosition(), this.simTimeS);
         return result(true);
       }
 
@@ -2624,12 +2624,14 @@ export class SimulationWorkerManager {
           const nid = p.node_id;
           const staticNode = this.nodesStatic.find(n => n.nodeId === nid);
           const tacNode = this.nodesTac.find(n => n.nodeId === nid);
+          const reactiveNode = this.nodesReactive.find(n => n.nodeId === nid);
           if (staticNode && tacNode) {
             const terrainMsl = this.terrainEngine.getElevation(tacNode.position[0], tacNode.position[1]);
             staticNode.aglM = p.agl_m;
             tacNode.aglM = p.agl_m;
             staticNode.position = [staticNode.position[0], staticNode.position[1], terrainMsl + p.agl_m];
             tacNode.position = [tacNode.position[0], tacNode.position[1], terrainMsl + p.agl_m];
+            if (reactiveNode) { reactiveNode.aglM = p.agl_m; reactiveNode.position = [reactiveNode.position[0], reactiveNode.position[1], terrainMsl + p.agl_m]; }
             this.nodeRegistry.updateAgl(nid, p.agl_m);
           }
         }
@@ -2686,7 +2688,7 @@ export class SimulationWorkerManager {
           this.lookaheadEngine.invalidateAll();
           this.deferredEmergencyQueue.clear();
         }
-        this.refreshObstructionState(this.trajectoryEngine.getAcnPosition(this.simTimeS), this.simTimeS);
+        this.refreshObstructionState(this.getLiveAcnPosition(), this.simTimeS);
         this.computeRelayAdvisor();
         this.emitProfileFrame();
         if (this.isPaused && mcsRes.updated) this.emitCurrentTelemetryFrame(this.getLiveAcnPosition(), this.simTimeS);
@@ -2842,13 +2844,11 @@ export class SimulationWorkerManager {
         this.nodesTac = this.nodesTac.filter(n => n.nodeId !== nid);
         this.nodesReactive = this.nodesReactive.filter(n => n.nodeId !== nid);
 
-        this.linkStatuses.delete(nid);
-        this.predStates.delete(nid);
-        this.obstructionResults.delete(nid);
-        this.lookaheadEngine.invalidateNode(nid);
-        this.deferredEmergencyQueue.delete(nid);
-        this.transferManager.evictNode(nid);
-        this.antennaEngine.evictNode(nid);
+        this.linkStatuses.delete(nid); this.linkStatusesStatic.delete(nid); this.linkStatusesReactive.delete(nid); this.linkStatusesTac.delete(nid);
+        this.predStates.delete(nid); this.obstructionResults.delete(nid); this.nodeSinrHistory.delete(nid);
+        this.aiRecommendations.delete(nid); this.aiBuddyRelayResults.delete(nid); this.aiLpiStealthResults.delete(nid);
+        this.aiBlackoutForecasts.delete(nid); this.aiActiveMovingNodes.delete(nid); this.aiActiveMovements.delete(nid); this.aiPinnedNodes.delete(nid); this.aiLastEvalTick.delete(nid);
+        this.lookaheadEngine.invalidateNode(nid); this.deferredEmergencyQueue.delete(nid); this.transferManager.evictNode(nid); this.antennaEngine.evictNode(nid);
 
         if (this.selectedNodeId === nid) {
           if (this.nodesTac.length > 0) {
@@ -2940,7 +2940,7 @@ export class SimulationWorkerManager {
             this.lookaheadEngine.invalidateNode(outcome.nodeId);
           }
         }
-        this.refreshObstructionState(this.trajectoryEngine.getAcnPosition(this.simTimeS), this.simTimeS);
+        this.refreshObstructionState(this.getLiveAcnPosition(), this.simTimeS);
         this.emitProfileFrame();
         if (this.isPaused) this.emitCurrentTelemetryFrame(this.getLiveAcnPosition(), this.simTimeS);
 

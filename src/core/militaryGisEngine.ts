@@ -731,6 +731,19 @@ export function parseGeoTiffDem(buffer: ArrayBuffer): GeoTiffParseResult {
       return { ok: false, error: 'No StripOffsets found in GeoTIFF IFD' };
     }
 
+    if (bitsPerSample !== 8 && bitsPerSample !== 16 && bitsPerSample !== 32) {
+      return {
+        ok: false,
+        error: `Unsupported GeoTIFF BitsPerSample = ${bitsPerSample} (expected 8, 16, or 32).`,
+      };
+    }
+    if (sampleFormat === 3 && bitsPerSample !== 32) {
+      return {
+        ok: false,
+        error: `Unsupported IEEE floating-point GeoTIFF BitsPerSample = ${bitsPerSample} (32-bit float required).`,
+      };
+    }
+
     const totalPixels = width * height;
     if (!Number.isSafeInteger(totalPixels) || totalPixels > MAX_GEOTIFF_PIXELS) {
       return {
@@ -762,7 +775,13 @@ export function parseGeoTiffDem(buffer: ArrayBuffer): GeoTiffParseResult {
         if (bitsPerSample === 16) {
           elev = sampleFormat === 1 ? view.getUint16(bytePos, littleEndian) : view.getInt16(bytePos, littleEndian);
         } else if (bitsPerSample === 32) {
-          elev = sampleFormat === 3 ? view.getFloat32(bytePos, littleEndian) : view.getInt32(bytePos, littleEndian);
+          if (sampleFormat === 3) {
+            elev = view.getFloat32(bytePos, littleEndian);
+          } else if (sampleFormat === 2) {
+            elev = view.getInt32(bytePos, littleEndian);
+          } else {
+            elev = view.getUint32(bytePos, littleEndian);
+          }
         } else {
           elev = sampleFormat === 2 ? view.getInt8(bytePos) : view.getUint8(bytePos);
         }

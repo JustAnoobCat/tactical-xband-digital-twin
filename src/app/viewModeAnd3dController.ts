@@ -748,6 +748,7 @@ export function initViewModeAnd3dController(ctx: AppContext): void {
       }
 
       // 1. Radar canvas is in .persistent-map-panel (left column) - renders when dirty or ~30 FPS decorative sweep when running (skips in 3D or while a <select> menu is opening)
+      const wasRadarDirty = state.radarNeedsRender;
       const dueForDecorativeSweep = (!state.isPaused || isPlayingHistory) && now - lastRadarDrawMs >= 33;
       if (stageViewMode !== '3d' && !isSelectMenuDeferActive && (state.radarNeedsRender || dueForDecorativeSweep)) {
         actions.drawRadar();
@@ -780,7 +781,7 @@ export function initViewModeAnd3dController(ctx: AppContext): void {
           } else if (
             activeTab.id === 'tab-soldier' &&
             state.latestTelemetry &&
-            (state.radarNeedsRender || isPlayingHistory || !state.isPaused)
+            (wasRadarDirty || state.radarNeedsRender || isPlayingHistory || !state.isPaused)
           ) {
             actions.renderSoldierPhoneWorkspace(state.latestTelemetry);
           }

@@ -191,6 +191,7 @@ export interface TelemetrySimulationState {
   readonly hifiTelemetry?: HiFiPhysicsTelemetry;
   readonly weatherCells?: readonly AdvectingWeatherCell[];
   readonly telemetrySubscriptions?: Required<TelemetrySubscriptionProfile>;
+  readonly lastWorkerStepMs?: number;
 }
 
 /**
@@ -938,6 +939,7 @@ export class TelemetrySerializer {
       ...(weatherCellsSummary ? { weather_cells: weatherCellsSummary } : {}),
       ...(state.rfConfig ? { mcs_mode: state.rfConfig.mcsMode, manual_modulation: state.rfConfig.manualModulation, manual_fec: state.rfConfig.manualFec } : {}),
       ...(state.tacticalEquipment && state.tacticalEquipment.length > 0 ? { tactical_equipment: state.tacticalEquipment } : {}),
+      worker_step_ms: state.lastWorkerStepMs ?? 0.0,
     };
     const mutableMeta = frame as { wasm_active?: boolean; state_digest_hex?: string };
     mutableMeta.wasm_active = isWasmPhysicsReady();

@@ -873,7 +873,7 @@ export class LinkBudgetEngine {
     } else if (effFadingGainDb === undefined && env.ricianFadingEnabled) {
       const elev = sectorEval?.elevationAngleDeg ?? 0.0;
       const fDoppler = dopplerShiftHz ?? 0.0;
-      const rician = LinkBudgetEngine.computeRicianMultipathFading(0, 0, elev, diffractionLossDb, fDoppler);
+      const rician = LinkBudgetEngine.computeRicianMultipathFading(0, 0, elev, effDiffractionLossDb, fDoppler);
       effFadingGainDb = rician.fadingGainDb;
       effRicianKDb = rician.ricianKFactorDb;
     }
@@ -1078,7 +1078,8 @@ export class LinkBudgetEngine {
     hop2Link: LinkStatus,
     dHop1M: number,
     dHop2M: number,
-    speedOfLight: number = SPEED_OF_LIGHT
+    speedOfLight: number = SPEED_OF_LIGHT,
+    channelBandwidthHz?: number
   ): LinkStatus {
     if (
       hop1Link.isOutage ||
@@ -1092,6 +1093,15 @@ export class LinkBudgetEngine {
     const r1 = hop1Link.bitrateBps;
     const r2 = hop2Link.bitrateBps;
     const rDf = (r1 * r2) / (r1 + r2);
+    const inferredBwHz =
+      channelBandwidthHz !== undefined && Number.isFinite(channelBandwidthHz) && channelBandwidthHz > 0
+        ? channelBandwidthHz
+        : hop1Link.spectralEfficiency > 0
+          ? hop1Link.bitrateBps / hop1Link.spectralEfficiency
+          : hop2Link.spectralEfficiency > 0
+            ? hop2Link.bitrateBps / hop2Link.spectralEfficiency
+            : 1.0e6;
+    const harmonicSpecEff = rDf / inferredBwHz;
 
     if (directLink.isOutage || rDf > directLink.bitrateBps) {
       const bottleneckSnr = Math.min(hop1Link.snrDb, hop2Link.snrDb);
@@ -1113,6 +1123,7 @@ export class LinkBudgetEngine {
         isRelayed: true,
         bitrateBps: rDf,
         bitrateMbps: rDf / 1.0e6,
+        spectralEfficiency: harmonicSpecEff,
         snrDb: bottleneckSnr,
         sinrDb: bottleneckSinr,
         modcodName: `2HOP:${bottleneckModcod}`,

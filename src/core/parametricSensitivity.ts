@@ -14,6 +14,7 @@
 
 import { EnvironmentConfig, RFConfig } from './config';
 import { LinkBudgetEngine } from './linkBudget';
+import { THEATER_BIOMES, type BiomeId } from './biomePhysics';
 
 export type SensitivityAxis = 'traffic_load' | 'dem_error' | 'cqi_delay';
 
@@ -50,6 +51,9 @@ export interface SensitivitySweepPhysicsContext {
   readonly activeNodeCount?: number;
   readonly sectorCount?: number;
   readonly shadowingFraction?: number;
+  readonly biomeId?: BiomeId;
+  readonly nodeAltM?: number;
+  readonly acnAltM?: number;
 }
 
 const DOMAIN_POINTS: Readonly<Record<SensitivityAxis, readonly number[]>> = Object.freeze({
@@ -109,9 +113,14 @@ export function evaluatePhysicsSensitivityPoint(
   const shadowFrac = clamp(context?.shadowingFraction ?? 0.24, 0.05, 0.65);
 
   // 1. Compute physical X-band link budget via LinkBudgetEngine
+  const nodeAltM = context?.nodeAltM ?? 3500.0;
+  const acnAltM = context?.acnAltM ?? 5200.0;
+  const freezingIsothermM = context?.biomeId
+    ? (THEATER_BIOMES[context.biomeId]?.freezingIsothermM ?? 4800.0)
+    : 4800.0;
   const fsplDb = LinkBudgetEngine.computeFsplDb(slantRangeM, rf.carrierFrequencyHz, rf.speedOfLight);
-  const gasLossDb = LinkBudgetEngine.computeGaseousAttenuationDb(slantRangeM, 3500.0, 5200.0, rf.carrierFrequencyHz);
-  const rainLossDb = LinkBudgetEngine.computeRainAttenuationDb(slantRangeM, env, 3500.0, 5200.0);
+  const gasLossDb = LinkBudgetEngine.computeGaseousAttenuationDb(slantRangeM, nodeAltM, acnAltM, rf.carrierFrequencyHz);
+  const rainLossDb = LinkBudgetEngine.computeRainAttenuationDb(slantRangeM, env, nodeAltM, acnAltM, freezingIsothermM, rf.carrierFrequencyHz);
   const { pNoiseDbm } = LinkBudgetEngine.computeThermalNoiseFloorDbm(
     rf.channelBandwidthHz,
     rf.acnNoiseFigureDb,

@@ -18,6 +18,7 @@ import {
   getSensitivityAxisConfig,
   evaluateParametricSensitivity,
 } from '../core/parametricSensitivity';
+import { CANONICAL_5QI_PDB_MS } from '../core/queues';
 import { safeHtml } from './domSafety';
 import { getLatticeCanvasPalette } from './canvasTheme';
 
@@ -557,10 +558,10 @@ export function drawEcdfDelayScope(
 
     // 3GPP TS 23.501 5QI Packet Delay Budget (PDB) Vertical Markers
     const pdbs = [
-      { dMs: 60, label: '60ms [C2]', color: palette.accent },
-      { dMs: 100, label: '100ms [Voice]', color: palette.optimal },
-      { dMs: 150, label: '150ms [Video]', color: palette.degraded },
-      { dMs: 300, label: '300ms [Photo]', color: palette.relay },
+      { dMs: CANONICAL_5QI_PDB_MS[69], label: `${CANONICAL_5QI_PDB_MS[69]}ms [C2]`, color: palette.accent },
+      { dMs: CANONICAL_5QI_PDB_MS[65], label: `${CANONICAL_5QI_PDB_MS[65]}ms [Voice]`, color: palette.optimal },
+      { dMs: CANONICAL_5QI_PDB_MS[67], label: `${CANONICAL_5QI_PDB_MS[67]}ms [Video]`, color: palette.degraded },
+      { dMs: CANONICAL_5QI_PDB_MS[70], label: `${CANONICAL_5QI_PDB_MS[70]}ms [Photo]`, color: palette.relay },
     ];
 
     g.textAlign = 'center';

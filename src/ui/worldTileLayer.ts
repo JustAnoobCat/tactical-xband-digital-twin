@@ -1189,13 +1189,14 @@ export class WorldTileLayer {
   private drawParentFallback(
     ctx: CanvasRenderingContext2D,
     tile: VisibleWorldTile,
-    startParentZoom: number = tile.z - 1
+    startParentZoom: number = tile.z - 1,
+    cachePrefix: string = ''
   ): boolean {
     for (let pz = Math.min(tile.z - 1, startParentZoom); pz >= MIN_WORLD_TILE_ZOOM; pz--) {
       const shift = tile.z - pz;
       const ptx = tile.tx >> shift;
       const pty = tile.ty >> shift;
-      const parent = this.cache.get(`${pz}/${ptx}/${pty}`);
+      const parent = this.cache.get(`${cachePrefix}${pz}/${ptx}/${pty}`);
       if (parent && parent.status === 'loaded' && parent.width > 0 && parent.height > 0) {
         parent.lastUsed = ++this.accessTick;
         const scaleDiv = 1 << shift;
@@ -1304,9 +1305,11 @@ export class WorldTileLayer {
     ctx.imageSmoothingEnabled = true;
     ctx.globalAlpha = this.opacity;
 
+    const cachePrefix = !hasPmtiles && !canFetchExternal ? 'offline_sat:' : '';
+
     for (const tile of tiles) {
       const plan = computeOverzoomTilePlan(tile.z, tile.tx, tile.ty, this.maxNativeZoom, 256);
-      const fetchKey = `${plan.fetchZ}/${plan.fetchX}/${plan.fetchY}`;
+      const fetchKey = `${cachePrefix}${plan.fetchZ}/${plan.fetchX}/${plan.fetchY}`;
       let entry = this.cache.get(fetchKey);
       const canRetryError =
         entry?.status === 'error' &&
@@ -1446,13 +1449,20 @@ export class WorldTileLayer {
           this.cache.set(fetchKey, entry);
           this.evictIfNeeded();
           const capturedEntry = entry;
+          const capturedKey = fetchKey;
           const capturedGeneration = this.loadGeneration;
           img.onload = () => {
-            if (capturedGeneration !== this.loadGeneration) return;
+            if (
+              capturedGeneration !== this.loadGeneration ||
+              this.cache.get(capturedKey) !== capturedEntry
+            ) {
+              return;
+            }
             const w = img.naturalWidth || 256;
             const h = img.naturalHeight || 256;
             if (w > 0 && h > 0) {
-              capturedEntry.source = this.buildRadarTileCanvas(img, plan.fetchZ, plan.fetchY);
+              // Offline Esri RGB satellite imagery must never be decoded as Terrarium elevation
+              capturedEntry.source = img;
               capturedEntry.width = w;
               capturedEntry.height = h;
               capturedEntry.status = 'loaded';
@@ -1485,22 +1495,34 @@ export class WorldTileLayer {
           this.cache.set(fetchKey, entry);
           this.evictIfNeeded();
           const capturedEntry = entry;
+          const capturedKey = fetchKey;
           const capturedGeneration = this.loadGeneration;
           void caches
             .match(esriUrl)
             .then(async (match) => {
-              if (capturedGeneration !== this.loadGeneration) return;
+              if (
+                capturedGeneration !== this.loadGeneration ||
+                this.cache.get(capturedKey) !== capturedEntry
+              ) {
+                return;
+              }
               if (match) {
                 const blob = await match.blob();
                 const objUrl = URL.createObjectURL(blob);
                 const img = new Image();
                 img.onload = () => {
                   URL.revokeObjectURL(objUrl);
-                  if (capturedGeneration !== this.loadGeneration) return;
+                  if (
+                    capturedGeneration !== this.loadGeneration ||
+                    this.cache.get(capturedKey) !== capturedEntry
+                  ) {
+                    return;
+                  }
                   const w = img.naturalWidth || 256;
                   const h = img.naturalHeight || 256;
                   if (w > 0 && h > 0) {
-                    capturedEntry.source = this.buildRadarTileCanvas(img, plan.fetchZ, plan.fetchY);
+                    // Offline Esri RGB satellite imagery must never be decoded as Terrarium elevation
+                    capturedEntry.source = img;
                     capturedEntry.width = w;
                     capturedEntry.height = h;
                     capturedEntry.status = 'loaded';
@@ -1567,7 +1589,7 @@ export class WorldTileLayer {
           ctx.drawImage(entry.source, tile.dx, tile.dy, tile.dw + 0.75, tile.dh + 0.75);
         }
         drawnCount++;
-      } else if (this.drawParentFallback(ctx, tile, plan.fetchZ - 1)) {
+      } else if (this.drawParentFallback(ctx, tile, plan.fetchZ - 1, cachePrefix)) {
         drawnCount++;
       }
     }

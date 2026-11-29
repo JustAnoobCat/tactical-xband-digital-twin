@@ -112,10 +112,15 @@ self.addEventListener('fetch', (event) => {
       if (cached) {
         return cached;
       }
-      return fetch(request).then((networkResponse) => {
-        cacheResponse(request, networkResponse);
-        return networkResponse;
-      });
+      return fetch(request)
+        .then((networkResponse) => {
+          cacheResponse(request, networkResponse);
+          return networkResponse;
+        })
+        .catch(() => new Response('Offline', {
+          status: 503,
+          statusText: 'Service Unavailable',
+        }));
     })
   );
 });

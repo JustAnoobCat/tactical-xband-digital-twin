@@ -28,7 +28,6 @@ import { createRadar2dRenderer } from '../ui/controllers/radar2dRenderer';
 import { createTerrainToolboxController } from '../ui/controllers/terrainToolboxController';
 import { createRadarNodeMarkerLayer } from '../ui/radarNodeMarkerLayer';
 import { WorldTileLayer, computeVisibleWorldTiles } from '../ui/worldTileLayer';
-import { createWorkspaceTilesManager } from '../ui/workspaceTilesManager';
 
 let suitePassed = 0;
 let suiteFailed = 0;
@@ -412,7 +411,7 @@ describe('Audit remediation unit tests', () => {
     assert.ok(Math.abs(st.rulerMetrics.antennaElevationDeltaM - (-33)) < 1e-6);
   });
 
-  it('RESCUE-2 Fix 6 & 7: workspaceTilesManager cleans resize listener, worldTileLayer enforces air-gap, radarNodeMarkerLayer.clear cancels WAAPI', () => {
+  it('RESCUE-2 Fix 6 & 7: worldTileLayer enforces air-gap, radarNodeMarkerLayer.clear cancels WAAPI', () => {
     const cancelled: string[] = [];
     const mkAnim = (tag: string) => ({ cancel: () => cancelled.push(tag) });
     const mkEl = (tag: string): any => {
@@ -466,12 +465,6 @@ describe('Audit remediation unit tests', () => {
     } finally {
       (globalThis as any).Image = origImage;
     }
-
-    // Verify workspaceTilesManager stores & removes resize listener on destroy() and imports escapeHtml
-    const mgrSrc = fs.readFileSync(path.join(ROOT_DIR, 'src', 'ui', 'workspaceTilesManager.ts'), 'utf8');
-    assert.ok(mgrSrc.includes("import { escapeHtml } from './domSafety'"));
-    assert.ok(mgrSrc.includes("window.removeEventListener('resize', boundOnResize)"));
-    assert.ok(createWorkspaceTilesManager);
   });
 
   it('RESCUE-2 Fix 9: threeSceneController attaches and disposes webglcontextlost/restored handlers', () => {

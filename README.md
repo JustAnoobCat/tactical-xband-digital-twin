@@ -18,7 +18,7 @@ In mountainous battlefields, severe terrain relief creates knife-edge and multi-
 This Digital Twin provides a real-time, browser-hosted laboratory to evaluate:
 - **Terrain-Induced Outages:** Dynamic shadow entry and re-emergence across steep Himalayan topography sampled from a $512 \times 512$ AWS Terrarium Ladakh DEM ($\sim 360\text{ m} \times 434\text{ m/px}$), alongside native SRTM1/SRTM3 `.hgt` import support and multiple biomes.
 - **First-Principles RF Link Budgets:** Continuous path loss, diffraction, atmospheric absorption, rain attenuation, antenna roll-off, and airframe attitude dynamics.
-- **Quality-of-Service (QoS) Queue Dynamics:** 3GPP 5QI packet priority queues (5QI 69 Emergency C2, 65 Mission-Critical PTT Voice, 67 Tactical Video, 70 Tactical Imagery) with strict packet delay budgets.
+- **Quality-of-Service (QoS) Queue Dynamics:** 3GPP 5QI strict-priority bounded queues (`StrictPriority5qiQueue`: 5QI 69 Emergency C2, 65 Mission-Critical PTT Voice, 67 Tactical Video, 70 Tactical Imagery) with per-class CoDel sojourn tracking and selective packet expiry pruning.
 - **Predictive vs. Reactive MAC Scheduling:** Lookahead terrain pre-evacuation algorithms (`Tac-TAD`) vs. reactive baselines (`Reactive M-LWDF` and `Static TDMA`).
 - **Closed-Loop Calibration & Certification:** Multi-scale coordinate descent parameter auto-tuning against empirical flight test traces.
 
@@ -60,9 +60,9 @@ The simulation executes three parallel, lockstep MAC policies across each sector
    - **Imminent-Expiry Protection Gate:** Pre-occlusion flushes yield ($\Phi_{\text{evac}} = 1.0$) whenever a peer node in the sector has $\ge 82\%$ PDB consumed and $\tau_{\text{TTL}} \le 30\text{ ms}$, ensuring time-critical packets never drop due to lookahead preemption.
 
 ### 2.6 Offline Maps & Downloading Regional Satellite Tiles (`v5.3.0`)
-The digital twin operates 100% offline and air-gap ready without relying on external network requests during tactical mission runs:
+The digital twin supports two explicit desktop/browser network profiles — **`PROVISIONING_ONLINE`** (default allowlisted Esri/Terrarium hosts for pre-mission regional tile caching) and **`AIRGAP_MISSION`** (zero external requests, serving strictly bundled Natural Earth vectors, `.pmtiles` archives, and cached `xband-tile://` tiles):
 - **Built-in Natural Earth World Map:** Bundled zero-network vector coastline, border, and land polygons rendered cleanly across 2D Radar and Geo views.
-- **In-App 1-Click Satellite Downloader:** Operators can download regional Esri satellite tile sets directly from within the Terrain panel. Choose from Regional (Z6–Z12, ~2 MB), Tactical (Z6–Z14, ~12 MB), or High-Res (Z8–Z15, ~25 MB) depth. Downloads use bounded concurrency (4 workers), respect cancellation (`AbortSignal`), enforce a strict origin allowlist, and persist atomically into OS application storage via Tauri IPC (`save_offline_xyz_tile`) or browser PWA `CacheStorage` (`xband-offline-sat-tiles-v1`).
+- **In-App 1-Click Satellite Downloader:** Operators can download regional Esri satellite tile sets directly from within the Terrain panel during `PROVISIONING_ONLINE` staging. Choose from Regional (Z6–Z12, ~2 MB), Tactical (Z6–Z14, ~12 MB), or High-Res (Z8–Z15, ~25 MB) depth. Downloads use bounded concurrency (4 workers), respect cancellation (`AbortSignal`), enforce a strict origin allowlist, and persist atomically into OS application storage via Tauri IPC (`save_offline_xyz_tile`) or browser PWA `CacheStorage` (`xband-offline-sat-tiles-v1`).
 - **Contrast-Adaptive Sharpening (CAS) & Overzoom:** Overzoom tile planning and sub-quadrant CAS sharpening project cached tiles smoothly from $Z1$ up to $Z22$ without dropped tiles or blur.
 - **Custom PMTiles Ingestion:** In addition to XYZ tile caching, operators can load custom vector/raster `.pmtiles` archives or generate them via standard CLI tools (`pmtiles extract https://... ladakh.pmtiles --bbox=76.0,34.0,77.5,35.0`).
 
@@ -74,21 +74,21 @@ The digital twin operates 100% offline and air-gap ready without relying on exte
 - **Empirical Trace Replay:** Ingests flight-test telemetry time-series traces (CSV / JSON) and evaluates real-time prediction residuals (RMSE, MAE, Mean Bias, Pearson $r$).
 - **Multi-Scale Coordinate Descent:** Closed-loop parameter auto-tuning adjusts RF trim offsets, atmospheric scaling, and diffraction exponents to certify digital-twin fidelity (`CERTIFIED_TWIN` grade: $\text{RMSE} < 1.5\text{ dB}$).
 
-### 2.7 3D Volumetric RF Visualization & Raycast Picking (`V3-07`)
+### 2.9 3D Volumetric RF Visualization & Raycast Picking (`V3-07`)
 - **WebGL/Three.js 3D Volumetric Overlays:** Interactive rendering of 3D Fresnel ellipsoids, quadrant antenna beam lobes, and electronic warfare threat volumes.
 - **Interactive Raycasting:** Click-to-inspect tactical nodes and links in 3D alpine terrain space with real-time HUD synchronization.
 
-### 2.8 Military Tactical GIS & Mission Persistence (`V3-06`)
+### 2.10 Military Tactical GIS & Mission Persistence (`V3-06`)
 - **NATO MGRS / UTM Cartographic Grid:** Real-time 1 km and 100 m grid lines with military coordinate projection.
 - **Mission Import/Export Formats:** Full mission profile interchange via GeoJSON, KML, Cursor on Target (CoT XML), and native scenario JSON.
 
-### 2.9 Frontier Command Palette (`Ctrl+K`) & Tactical AAR Briefings (`V3-08`)
+### 2.11 Frontier Command Palette (`Ctrl+K`) & Tactical AAR Briefings (`V3-08`)
 - **Instant Keyboard Command Palette:** Fuzzy search across all 9 workspaces, theater biomes, simulation controls, and tools.
 - **After-Action Review (AAR):** 1-click generation of executive military mission briefings in Markdown and standalone printable HTML.
 
-### 2.10 Headless Parity Server & Offline Tile Protocol (`V3-11`)
+### 2.12 Headless Parity Server & Offline Tile Protocol (`V3-11`)
 - **Canonical Node/TS Headless Parity Server (`server/ts_parity_server.ts`):** High-performance loopback HTTP server with isolated simulation instances and constant-time token verification (`npm run server:ts`).
-- **Desktop Air-Gap Offline Tile Protocol (Tauri v2 `src-tauri/src/tile_protocol.rs` & `src/core/offlineTileProtocol.ts`):** Native Rust `xband-tile://` protocol handler and PMTiles v3 binary header parser for air-gapped Tauri v2 deployments (legacy Electron wrapper superseded by Tauri v2).
+- **Desktop Offline Tile Protocol (Tauri v2 `src-tauri/src/tile_protocol.rs` & `src/core/offlineTileProtocol.ts`):** Native Rust `xband-tile://` protocol handler and PMTiles v3 binary header parser for offline Tauri v2 deployments (legacy Electron wrapper superseded by Tauri v2).
 
 ---
 
@@ -114,7 +114,7 @@ tactical-xband-digital-twin/
 │   │   ├── terrain.ts              # TerrainEngine (P.834, P.526-15 Bullington / Deygout, SRTM DEM)
 │   │   └── viewshedEngine.ts       # Polar X-band SINR viewshed & relay advisor
 │   ├── worker/                     # Authoritative Discrete-Event Web Worker
-│   │   ├── simWorker.ts            # SimulationWorkerManager (50 Hz authoritative loop, 3,240 lines)
+│   │   ├── simWorker.ts            # SimulationWorkerManager (50 Hz authoritative loop, ~3,220 lines)
 │   │   └── telemetrySerializer.ts  # Binary/typed telemetry serialization & caching
 │   ├── app/                        # 100% Strict TypeScript Modular Controllers (zero @ts-nocheck across src/main.ts + src/app/*)
 │   │   ├── appContext.ts           # Typed AppContext, shared engines, canvas handles & state
@@ -142,7 +142,6 @@ tactical-xband-digital-twin/
 │   │   ├── radarNodeMarkerLayer.ts # 2D radar node markers & WAAPI transitions
 │   │   ├── terrainToolboxCharts.ts # Terrain toolbox charts, profiles & RGBA heatmaps
 │   │   ├── toolboxPrecisionSuite.ts# Precision CAD / GIS / RF instruments & DEM quick presets
-│   │   ├── workspaceTilesManager.ts# Floating workspace tiles & telemetry formatting
 │   │   └── worldTileLayer.ts       # World tile layer & MapLibre geographic alignment
 │   ├── shared/                     # Shared IPC Contracts & Protocols
 │   │   ├── constants.ts            # Physical constants (c, FRAME_DT = 0.020s, 8 GHz)
@@ -151,7 +150,7 @@ tactical-xband-digital-twin/
 ├── server/
 │   └── ts_parity_server.ts         # Canonical Node/TS headless parity server (node:http)
 ├── scripts/
-│   ├── run_all_verifications.mjs   # Bounded parallel 136-suite runner (--concurrency=N, --serial, serial-lane)
+│   ├── run_all_verifications.mjs   # Bounded parallel 135-suite runner (--concurrency=N, --serial, serial-lane)
 │   ├── run_v8_coverage.mjs         # Native Node V8 code coverage reporter
 │   ├── verify-browser-ux.mjs       # Multi-viewport (4 viewports + 9 tabs) Playwright Chromium UX gate
 │   ├── stratos_cli.ts              # Multi-core Node worker_threads Monte Carlo batch CLI
@@ -159,7 +158,7 @@ tactical-xband-digital-twin/
 ├── src/wasm/xband_physics/         # Prebuilt compact WebAssembly kernel (pure-TS fallback when absent)
 ├── src-tauri/                      # Cross-Platform Offline Tauri v2 Desktop Shell & xband-tile:// Rust Host
 ├── public/terrain/                 # 512x512 AWS Terrarium Ladakh DEM (~360 m x 434 m/px; native SRTM1/SRTM3 .hgt import supported)
-└── index.html                      # C2 Operator Workbench & Scientific Instruments (9 Rail Tabs, ~4.3k lines, zero inline scripts/handlers)
+└── index.html                      # C2 Operator Workbench & Scientific Instruments (9 Rail Tabs, ~4.5k lines, zero inline scripts/handlers)
 ```
 
 > **Legacy Reference Note:** Python modules under `core/*.py` and `server/app.py` represent a historical v1 Python reference prototype retained solely for regression comparison; they are superseded by the authoritative TypeScript simulation runtime (`src/`) and canonical Node/TS parity server (`server/ts_parity_server.ts`).
@@ -223,15 +222,15 @@ npm run test:coverage
 
 ### Automated Verification Pipeline & Quality Gates
 The repository enforces a comprehensive automated verification matrix ensuring 100% adherence to physics and architectural invariants:
-- **`136` TypeScript verification suites** (`114` core V3.0 registered suites + `22` post-release hardening, UI/RF, REMED-01–06, PERF-01, TAURI-01, RUST-CORE-01, and UPG-01–05 suites in `scripts/run_all_verifications.mjs`; `npm run verify:all` — bounded parallel runner with `--concurrency=N`, `--serial` fallback, and a post-pool `serial: true` phase)
-- **`12` Fast Vitest parallel suites** (`npm run test:fast` pooled worker-thread suites covering physical models, bit-exact tables, protocol parsing, and offline tile downloader)
+- **`135` TypeScript verification suites** (`114` core V3.0 registered suites + `21` post-release hardening, UI/RF, REMED-01–06, PERF-01, TAURI-01, RUST-CORE-01, and UPG-01–05 suites in `scripts/run_all_verifications.mjs`; `npm run verify:all` — bounded parallel runner with `--concurrency=N`, `--serial` fallback, and a post-pool `serial: true` phase)
+- **`13` Fast Vitest parallel suites** (`npm run test:fast` pooled worker-thread suites covering physical models, bit-exact tables, protocol parsing, offline tile downloader, and POLISH-A audit closures)
 - **`21+` Rust desktop & kernel unit tests** (`cargo test --manifest-path crates/xband-physics/Cargo.toml && cargo test --manifest-path src-tauri/Cargo.toml`)
 - **`27` Python `pytest` suites (`pytest -v`)**
 - **`4`-viewport Playwright Chromium UX gate (`node scripts/verify-browser-ux.mjs` across 4 viewports + 9 rail tabs enforced in CI)**
 - **CI / GitHub Pages Quality Gates (`.github/workflows/ci.yml` & `.github/workflows/deploy-pages.yml`)**
 
 ```bash
-# Run all 136 TypeScript verification suites (114 core V3.0 + 22 post-release suites)
+# Run all 135 TypeScript verification suites (114 core V3.0 + 21 post-release suites)
 npm run verify:all
 
 # Run with custom concurrency or serial fallback
@@ -259,7 +258,7 @@ npm run rust:bench
 ```
 
 ### Offline Desktop Build (Tauri v2)
-The `src-tauri/` crate packages the digital twin as a lightweight cross-platform offline workstation (Linux, Windows, macOS) with a strict air-gapped CSP, least-privilege capabilities (`core:default`), a native Rust `xband-tile://` protocol handler supporting RFC 9110 byte-range streaming and symlink containment, and an opt-in air-gapped private-LAN UDP bridge (`src-tauri/src/lan_bridge.rs`: `send_atak_cot_udp` for ATAK CoT XML and `send_mavlink_telemetry_udp` for MAVLink v2 `GLOBAL_POSITION_INT`, hard-blocking public IPs and enforcing `TTL = 1` on local multicast):
+The `src-tauri/` crate packages the digital twin as a lightweight cross-platform desktop workstation (Linux, Windows, macOS) with least-privilege capabilities (`core:default`), a native Rust `xband-tile://` protocol handler supporting RFC 9110 byte-range streaming and symlink containment, and an opt-in private-LAN UDP bridge (`src-tauri/src/lan_bridge.rs`: `send_atak_cot_udp` for ATAK CoT XML and `send_mavlink_telemetry_udp` for MAVLink v2 `GLOBAL_POSITION_INT`, hard-blocking public IPs and enforcing `TTL = 1` on local multicast). Two deployment CSP profiles are distinguished explicitly: the shipped `PROVISIONING_ONLINE` configuration (`csp_mode: "provisioning_allowlist"`, `airgap_enforced: false`) permits allowlisted ArcGIS/Terrarium origins so operators can stage regional offline tile caches before deployment, while an `AIRGAP_MISSION` build removes external tile origins from `tauri.conf.json` CSP for zero-egress field operation:
 
 ```bash
 # Build frontend assets, check Rust desktop crate, and run Rust protocol unit tests
@@ -370,7 +369,7 @@ Detailed engineering design specifications, mathematical models, and architectur
 - [`SPEC-PRECISION-CAD-OBSTACLE-LINK-SLICER-TOOL4.md`](docs/specs/SPEC-PRECISION-CAD-OBSTACLE-LINK-SLICER-TOOL4.md): Excalidraw / CAD-Grade Interactive Barrier Extruder & Real-Time 3D Link-Slice Previewer upgrade for Tool #4 (3D Obstacles), live 2D/3D link-ray intersection scanning, on-canvas intersection reticles (⊗) with slicing vs overflying badges, Excalidraw draggable handles ([V1], [V2], [✥]), one-click perpendicular link slicer, and auto-height matcher.
 - [`SPEC-INTUITIVE-TOOLBOX-RIGHT-PANEL-AND-UX-FINISH.md`](docs/specs/SPEC-INTUITIVE-TOOLBOX-RIGHT-PANEL-AND-UX-FINISH.md): Intuitive human-friendly naming for the 4 Terrain Toolbox tools, spacious right-hand panel inspector docking inside `.detail-viewport` with unobstructed map canvas, toggleable scale division ticks on demand (`#btn-toggle-ruler-ticks`), dynamic step-by-step guidance banner (`#tb-step-guide-banner`), universal Escape key tool exit, and streamlined 2-line HUD callouts.
 - [`SPEC-COMPREHENSIVE-51-POINT-UX-POLISH.md`](docs/specs/SPEC-COMPREHENSIVE-51-POINT-UX-POLISH.md): Comprehensive 51-point tactical digital twin UX polish, cross-tab node selection synchronization (`syncNodeDropdowns` + `ntn-node-select`), radar canvas pointer mutual exclusion, 12px toolbox typography, dynamic play/pause and live-return button states, interactive health tallies, and human-first 5QI labels.
-- [`SPEC-TACTICAL-AI-NLOS-PATHFINDER-AND-AUTO-REPOSITION.md`](docs/specs/SPEC-TACTICAL-AI-NLOS-PATHFINDER-AND-AUTO-REPOSITION.md): 100% Local, Ultra-Lightweight (<16 KB RAM, <0.25 ms execution) Edge-AI NLoS Link-Recovery Pathfinder & Autonomous Self-Healing Engine featuring DEM Topographic Gradient Pre-Pruning ($\nabla z$), Online Tabular Q-Learning (`Float32Array(256)`), Tobler's Hiking Function biomechanics, on-canvas AI Guidance Vectors with glowing `[★ AI-SAFE]` beacons, and worker-authoritative autonomous squad self-healing.
+- [`SPEC-TACTICAL-AI-NLOS-PATHFINDER-AND-AUTO-REPOSITION.md`](docs/specs/SPEC-TACTICAL-AI-NLOS-PATHFINDER-AND-AUTO-REPOSITION.md): 100% Local, Ultra-Lightweight (<16 KB RAM, <0.25 ms execution) Edge-AI NLoS Link-Recovery Pathfinder & Autonomous Self-Healing Engine featuring DEM Topographic Gradient Pre-Pruning ($\nabla z$), a per-node directional contextual bandit (`EdgeAiQTable`, `Float32Array(256)`), Tobler's Hiking Function biomechanics, on-canvas AI Guidance Vectors with glowing `[★ AI-SAFE]` beacons, and worker-authoritative autonomous squad self-healing.
 - [`SPEC-WALKABLE-TERRAIN-PATHFINDER-AND-OBSTACLE-AVOIDANCE.md`](docs/specs/SPEC-WALKABLE-TERRAIN-PATHFINDER-AND-OBSTACLE-AVOIDANCE.md): Edge-AI 100% Step-by-Step Intermediate Terrain Walkability ($\Delta s \le 30\text{ m}$), Unit-Specific Incline Limits ($30^\circ$ Soldier, $18^\circ$ Wheeled MCP), 3D Barrier Footprint Collision Detection, and Multi-Waypoint 2-Segment Lateral Dogleg Detour Routing.
 - [`SPEC-TACTICAL-EDGE-AI-COPILOT-AND-SOLDIER-PHONE-UI.md`](docs/specs/SPEC-TACTICAL-EDGE-AI-COPILOT-AND-SOLDIER-PHONE-UI.md): 5 Local Edge-AI Capabilities (Buddy-Relay Mesh, EW Defilade Terrain-Shield, Sky-Shepherd UAV Loiter Shift, LPI/LPD Stealth Power Control, 15s Blackout Countdown) and ATAK Soldier Handheld Phone UI with Turn-by-Turn Compass.
 - [`SPEC-AI-PHYSICS-TRUTH-AND-CLOSED-LOOP-EXECUTION.md`](docs/specs/SPEC-AI-PHYSICS-TRUTH-AND-CLOSED-LOOP-EXECUTION.md): Ground Truth Coupling & Authoritative Closed-Loop Edge-AI (Exact Link Budget Parity, 3D Barrier Sky-Ray Blocking, Future-Orbit Arrival Scoring, Worker Closed-Loop Buddy-Relay Packet Delivery, Sky-Shepherd Physical UAV Repositioning, and LPI/LPD Stealth TX Power Control).

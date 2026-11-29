@@ -2853,6 +2853,24 @@ export function initMapLibreController(ctx: AppContext): void {
       maxzoom: rasterMaxZoom,
       pmtiles: state.activePmtilesSource,
     });
+    const center = map.getCenter();
+    const zoom = map.getZoom();
+    const bearing = map.getBearing();
+    const pitch = map.getPitch();
+    pendingStyleReloadCamera = {
+      center: [center.lng, center.lat],
+      zoom: Math.max(
+        mapCtrl.getMinZoom?.() ?? 1,
+        Math.min(mapCtrl.getMaxZoom?.() ?? 22, zoom)
+      ),
+      bearing,
+      pitch,
+    };
+    state.mapLibreInitialized = false;
+    map.once('style.load', () => {
+      updateMapLibreOverlay();
+      actions.syncZoomHudReadout?.();
+    });
     map.setStyle(nextStyle as StyleSpecification);
     const notice = $('map-renderer-notice');
     if (notice && state.activePmtilesSource) {

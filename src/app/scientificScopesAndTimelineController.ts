@@ -3923,7 +3923,7 @@ export function initScientificScopesAndTimelineController(ctx: AppContext): void
     (window as any).onRefractivityChange = function (val: string) {
       const k = parseFloat(val);
       if (!Number.isFinite(k) || k <= 0) return;
-      worker.postMessage({
+      actions.sendCommand({
         type: 'SET_SCIENTIFIC_PARAMS',
         earthRadiusFactorK: k,
       });
@@ -4014,9 +4014,11 @@ export function initScientificScopesAndTimelineController(ctx: AppContext): void
             const canvasX = e.clientX - rect.left;
             const tLay = getTerrainLayout();
             const f = state.latestTelemetry
-              ? (state.latestTelemetry as TelemetryFrame & {
+              ? state.latestTelemetry.selected_node_fresnel ??
+                (state.latestTelemetry as TelemetryFrame & {
                   fresnel_slice?: FresnelSliceTelemetry | null;
-                }).fresnel_slice ?? null
+                }).fresnel_slice ??
+                null
               : null;
             const prof =
               f && f.profile && f.profile.valid && f.profile.samples && f.profile.samples.length >= 2

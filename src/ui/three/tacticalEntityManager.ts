@@ -1681,7 +1681,7 @@ export class TacticalEntityManager {
       const t = (now * 0.0016 + node.node_id * 0.17) % 1.0;
       const mat = pulseMesh.material as THREE.MeshBasicMaterial;
 
-      const isPreOcclusion = (node.registration_state === 'PRE_OCCLUSION_FLUSH' || (item?.status as string) === 'PRE_OCCLUSION_FLUSH');
+      const isPreOcclusion = (node.state_name === 'PRE_OCCLUSION_FLUSH' || (item?.status as string) === 'PRE_OCCLUSION_FLUSH');
       const isRelayed = isRelayActive && Boolean(node.is_relayed) && hasRelayPos;
 
       if (isPreOcclusion) {

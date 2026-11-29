@@ -26,7 +26,7 @@ import {
   type ManualFec,
 } from './config';
 import { LinkBudgetEngine, type LinkStatus } from './linkBudget';
-import { THEATER_BIOMES } from './biomePhysics';
+import { THEATER_BIOMES, type BiomeId } from './biomePhysics';
 import type { TerrainEngine, TerrainObstruction } from './terrain';
 import type { QuadSectorAntennaEngine, AcnAttitudeState } from './antennaArray';
 
@@ -758,6 +758,7 @@ export function evaluateDeployedRelayMastBoost(params: {
       rxY: params.acnPos[1],
       txAltAglM: params.acnAltAglM,
       rxAltAglM: mast.heightAglM,
+      biomeId: (params.biomeId ?? params.terrainEngine.activeBiomeId) as BiomeId,
     });
     if (!hop2Link.isOutage && hop2Link.bitrateBps > 0) {
       mastBackhauls.push({ mast, dHop2M, hop2Link });
@@ -812,6 +813,7 @@ export function evaluateDeployedRelayMastBoost(params: {
         rxY: mastPos[1],
         txAltAglM: mast.heightAglM,
         rxAltAglM: node.aglM,
+        biomeId: (params.biomeId ?? params.terrainEngine.activeBiomeId) as BiomeId,
       });
 
       const candidate = LinkBudgetEngine.computeDecodeAndForwardRelayLink(
@@ -871,6 +873,7 @@ export function evaluateDeployedEsmIntercept(params: {
   const acnEirpDbm = params.rfConfig.acnTxPowerDbm + params.rfConfig.acnAntennaGainDbi;
   const esmAntennaGainDbi = 0.0;
 
+  const freezingIsothermM = THEATER_BIOMES[params.terrainEngine.activeBiomeId]?.freezingIsothermM ?? 4800.0;
   for (let i = 0; i < params.equipment.length; i++) {
     const eq = params.equipment[i];
     if (!eq.enabled || eq.type !== 'esm_sensor') continue;
@@ -882,7 +885,7 @@ export function evaluateDeployedEsmIntercept(params: {
     const obsAcn = params.terrainEngine.evaluateTerrainObstruction(params.acnPos, esmPos, params.rfConfig, params.envConfig);
     const fsplAcn = LinkBudgetEngine.computeFsplDb(dAcnM, params.rfConfig.carrierFrequencyHz, params.rfConfig.speedOfLight);
     const gasAcn = LinkBudgetEngine.computeGaseousAttenuationDb(dAcnM, params.acnPos[2], esmPos[2], params.rfConfig.carrierFrequencyHz);
-    const rainAcn = LinkBudgetEngine.computeRainAttenuationDb(dAcnM, params.envConfig, params.acnPos[2], esmPos[2]);
+    const rainAcn = LinkBudgetEngine.computeRainAttenuationDb(dAcnM, params.envConfig, params.acnPos[2], esmPos[2], freezingIsothermM, params.rfConfig.carrierFrequencyHz);
     let maxRxDbm = acnEirpDbm + esmAntennaGainDbi - (fsplAcn + (obsAcn.diffractionLossDb ?? 0.0) + gasAcn + rainAcn);
 
     // 2. Ground terminal uplink intercept
@@ -894,7 +897,7 @@ export function evaluateDeployedEsmIntercept(params: {
       const obsNode = params.terrainEngine.evaluateTerrainObstruction(node.position, esmPos, params.rfConfig, params.envConfig);
       const fsplNode = LinkBudgetEngine.computeFsplDb(dNodeM, params.rfConfig.carrierFrequencyHz, params.rfConfig.speedOfLight);
       const gasNode = LinkBudgetEngine.computeGaseousAttenuationDb(dNodeM, node.position[2], esmPos[2], params.rfConfig.carrierFrequencyHz);
-      const rainNode = LinkBudgetEngine.computeRainAttenuationDb(dNodeM, params.envConfig, node.position[2], esmPos[2]);
+      const rainNode = LinkBudgetEngine.computeRainAttenuationDb(dNodeM, params.envConfig, node.position[2], esmPos[2], freezingIsothermM, params.rfConfig.carrierFrequencyHz);
       const nodeTxPowerDbm = node.txPowerDbm ?? params.rfConfig.getTransmitterParams(node.nodeType === 'convoy' ? 'vehicular' : node.nodeType).txPowerDbm;
       const rxNodeDbm = nodeTxPowerDbm + txGain + esmAntennaGainDbi - (fsplNode + (obsNode.diffractionLossDb ?? 0.0) + gasNode + rainNode);
       if (rxNodeDbm > maxRxDbm) {

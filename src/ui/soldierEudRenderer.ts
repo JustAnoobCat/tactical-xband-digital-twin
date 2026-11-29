@@ -15,6 +15,7 @@ export interface SoldierCompassNodeTelemetry {
   readonly x_m?: number;
   readonly y_m?: number;
   readonly position?: [number, number, number] | readonly [number, number, number];
+  readonly link_outage?: boolean;
   readonly is_outage?: boolean;
   readonly ai_buddy_node_id?: number | null;
 }
@@ -59,6 +60,7 @@ export interface SoldierAiBannerNodeLike {
   ai_buddy_node_id?: number | null;
   bitrate_mbps?: number;
   ai_buddy_rate_mbps?: number;
+  link_outage?: boolean;
   is_outage?: boolean;
   modcod_name?: string;
   ai_needs_reposition?: boolean;
@@ -100,7 +102,9 @@ export function resolveSoldierAiNotificationBanner(
     : Boolean(selNodeOrParams?.isBuddy);
 
   const buddyNodeId = isDirectCall ? selNodeOrParams?.ai_buddy_node_id : selNodeOrParams?.aiBuddyNodeId;
-  const isOutage = isDirectCall ? Boolean(selNodeOrParams?.is_outage) : Boolean(selNodeOrParams?.isOutage);
+  const isOutage = isDirectCall
+    ? Boolean(selNodeOrParams?.link_outage ?? selNodeOrParams?.is_outage)
+    : Boolean(selNodeOrParams?.isOutage);
   const modcodName = isDirectCall ? selNodeOrParams?.modcod_name : selNodeOrParams?.modcodName;
   const bitrateMbps = isDirectCall ? selNodeOrParams?.bitrate_mbps : selNodeOrParams?.bitrateMbps;
   const aiBuddyRateMbps = isDirectCall ? selNodeOrParams?.ai_buddy_rate_mbps : selNodeOrParams?.aiBuddyRateMbps;
@@ -450,7 +454,8 @@ export function drawSoldierCompassScope(
   }
 
   // Ownship Center Reticle
-  ctx.fillStyle = node.is_outage ? colErr : colOk;
+  const isNodeOutage = Boolean(node.link_outage ?? node.is_outage);
+  ctx.fillStyle = isNodeOutage ? colErr : colOk;
   ctx.strokeStyle = palette.textPrimary;
   ctx.lineWidth = 1.4;
   ctx.beginPath();

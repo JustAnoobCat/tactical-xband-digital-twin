@@ -41,7 +41,7 @@ check('vitest.config.ts targets src/tests/**/*.vitest.ts with threads pool & v8 
   // Confirm existing node:test files do not end in .vitest.ts
   const testsDir = path.join(ROOT_DIR, 'src', 'tests');
   const nodeTestFiles = fs.readdirSync(testsDir).filter((f) => f.endsWith('.test.ts'));
-  assert.ok(nodeTestFiles.length >= 6, `Expected >= 6 node:test .test.ts files, found ${nodeTestFiles.length}`);
+  assert.ok(nodeTestFiles.length >= 5, `Expected >= 5 node:test .test.ts files, found ${nodeTestFiles.length}`);
   for (const f of nodeTestFiles) {
     assert.equal(f.endsWith('.vitest.ts'), false, `${f} must not collide with *.vitest.ts`);
   }
@@ -81,7 +81,7 @@ check('scripts/run_all_verifications.mjs supports serial: true phase after pool 
   assert.ok(phase1Idx !== -1 && phase2Idx !== -1 && phase1Idx < phase2Idx, 'Parallel pool must execute before serial phase');
 
   const readme = fs.readFileSync(path.join(ROOT_DIR, 'README.md'), 'utf8');
-  assert.ok(readme.includes('136'), 'README.md must document 136 suites');
+  assert.ok(readme.includes('135'), 'README.md must document 135 suites');
   assert.ok(readme.includes('npm run test:fast') && readme.includes('npm run test:coverage'));
 });
 

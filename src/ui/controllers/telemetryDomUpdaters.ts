@@ -614,7 +614,12 @@ export function createTelemetryDomUpdaters(deps?: TelemetryDomUpdatersDeps): Tel
       let statusText = 'LOS CLEAR';
       let statusClass = 'c-ok';
       const isRelay = Boolean(
-        n.two_hop_active || n.peer_relay_active || n.is_relay || n.node_type === 'relay'
+        n.is_relayed ||
+        (n.ai_buddy_node_id !== null && n.ai_buddy_node_id !== undefined) ||
+        n.two_hop_active ||
+        n.peer_relay_active ||
+        n.is_relay ||
+        n.node_type === 'relay'
       );
 
       if (isRelay) {

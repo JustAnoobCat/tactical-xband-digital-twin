@@ -1044,7 +1044,7 @@ class SimulationManager:
             num_pkts = math.ceil(40_000 / 1400)
             for _ in range(num_pkts):
                 for target_nodes in (self.nodes_static, self.nodes_tac):
-                    target_nodes[4]._enqueue(70, self.sim_time_s, size_bytes=1400, deadline_s=self.sim_time_s + 60.0)
+                    target_nodes[4]._enqueue(70, self.sim_time_s, size_bytes=1400, deadline_s=60.0)
             self.node_transfers[4] = {
                 "active_type": "PHOTO",
                 "total_bytes": 40_000,
@@ -1064,7 +1064,7 @@ class SimulationManager:
             self.select_node(1)
             for _ in range(20):
                 for target_nodes in (self.nodes_static, self.nodes_tac):
-                    target_nodes[1]._enqueue(69, self.sim_time_s, size_bytes=128, deadline_s=self.sim_time_s + 60.0)
+                    target_nodes[1]._enqueue(69, self.sim_time_s, size_bytes=128, deadline_s=60.0)
             self.node_transfers[1] = {
                 "active_type": "SOS",
                 "total_bytes": 20 * 128,
@@ -1079,7 +1079,7 @@ class SimulationManager:
             }
             for _ in range(35):
                 for target_nodes in (self.nodes_static, self.nodes_tac):
-                    target_nodes[15]._enqueue(67, self.sim_time_s, size_bytes=1200, deadline_s=self.sim_time_s + 2.0)
+                    target_nodes[15]._enqueue(67, self.sim_time_s, size_bytes=1200, deadline_s=2.0)
             self.node_transfers[15] = {
                 "active_type": "VIDEO",
                 "total_bytes": 35 * 1200,
@@ -1448,7 +1448,7 @@ def _error(exc: Exception, status: int = 400) -> JSONResponse:
 
 @app.get("/")
 async def index() -> FileResponse:
-    root_index = ROOT_DIR / "index.html"
+    root_index = BASE_DIR / "index.html"
     if root_index.exists():
         return FileResponse(str(root_index))
     return FileResponse(str(FRONTEND_DIR / "index.html"))

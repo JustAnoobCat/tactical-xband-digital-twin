@@ -524,6 +524,7 @@ export interface TelemetryFrame {
   readonly tactical_equipment?: ReadonlyArray<TacticalEquipmentTelemetry>;
   readonly wasm_active?: boolean;
   readonly state_digest_hex?: string;
+  readonly worker_step_ms?: number;
 }
 
 export type SpreadSpectrumEccmMode = 'NONE' | 'FHSS' | 'DSSS';

@@ -707,17 +707,6 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
   font-size: 12px !important;
 }
 
-#terrain-toolbox input,
-#terrain-toolbox select,
-#terrain-toolbox button,
-#terrain-toolbox label,
-#terrain-toolbox .terrain-toolbox-panel input,
-#terrain-toolbox .terrain-toolbox-panel select,
-#terrain-toolbox .terrain-toolbox-panel button,
-#terrain-toolbox .terrain-toolbox-panel label {
-  font-size: 12px !important;
-}
-
 #terrain-toolbox .terrain-toolbox-drawer.is-collapsed {
   display: none !important;
 }
@@ -1214,8 +1203,8 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
           <div class="tb-inline-controls">
             <label class="tool-label" for="tb-probe-unit-select">Unit</label>
             <select id="tb-probe-unit-select" class="tb-input-sm tb-grow" aria-label="Unit Type to Deploy at Probe Point">
-              <option value="soldier">Soldier Terminal (30 dBm)</option>
-              <option value="mcp">Mobile Command Post (40 dBm)</option>
+              <option value="soldier">Soldier Terminal (36 dBm)</option>
+              <option value="mcp">Mobile Command Post (43 dBm)</option>
               <option value="jammer">Deploy EW Barrage Jammer</option>
             </select>
             <button id="tb-probe-spawn-node" class="primary" type="button" aria-label="Spawn Ground Terminal at Probed Coordinate">Deploy</button>
@@ -2283,7 +2272,7 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
               </tr>
               <tr>
                 <td><strong style="color:#38bdf8">5QI 65</strong> (Voice)</td>
-                <td>100.0 ms</td>
+                <td>75.0 ms</td>
                 <td>--</td>
                 <td>--</td>
                 <td>--</td>
@@ -2336,7 +2325,7 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
             <span class="kpi-badge badge-neutral" id="ntn-ta-cmd-readout" aria-label="3GPP Rel-17 Timing Advance Command">3GPP TA Cmd: Index 385 (100.0 μs)</span>
           </div>
         </div>
-        <p class="lede" style="margin-bottom:10px;font-size:11.5px">Real-time 3GPP Release 17 Non-Terrestrial Network (NTN) protocol signaling analyzer. Computes speed-of-light propagation delays ($\tau_{\text{prop}}$), two-way Timing Advance ($\tau_{\text{TA}}$), 12-bit TA command indices ($T_A$), 4-step RACH contention resolution, and Event A3 inter-sector beam mobility call flows.</p>
+        <p class="lede" style="margin-bottom:10px;font-size:11.5px">Real-time 3GPP Release 17 Non-Terrestrial Network (NTN) protocol signaling analyzer. Computes speed-of-light propagation delays (&tau;<sub>prop</sub>), two-way Timing Advance (&tau;<sub>TA</sub>), 12-bit TA command indices (T<sub>A</sub>), 4-step RACH contention resolution, and Event A3 inter-sector beam mobility call flows.</p>
 
         <!-- Call-Flow Sequence Ladder Canvas -->
         <div style="background:#090d13;border:1px solid var(--line);border-radius:4px;padding:8px 10px;margin-bottom:8px">
@@ -3512,7 +3501,7 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
       <section class="report-section" id="report-rf">
         <h3>6. RF propagation and link budget</h3>
         <p>The implemented link budget is an authoritative, first-principles deterministic physical model. Received power sums transmit power and directional antenna gains, then subtracts free-space path loss, terrain diffraction, gaseous absorption, rain loss, cable loss, and implementation margin. Thermal noise is coupled to physical sky-noise brightness temperature; SNR is received power minus effective noise in dB.</p>
-        <div class="formula-card">FSPL = 20 log₁₀(d₃D) + 20 log₁₀(f_c) + 20 log₁₀(4π/c)<br>P_noise = k_B T_sys B, &nbsp;&nbsp; T_sys = T₀(10^(NF/10) − 1) + T_sky<br>SNR_dB = P_rx,dBm − (P_noise,dBm + ΔN_sky)</div>
+        <div class="formula-card">FSPL = 20 log₁₀(d₃D) + 20 log₁₀(f_c) + 20 log₁₀(4π/c)<br>P_noise = k_B T_sys B, &nbsp;&nbsp; T_sys = T_sky + T₀(F − 1), &nbsp;&nbsp; T_sky = T_cosmic·10^(−A/10) + T_mr(1 − 10^(−A/10)) &nbsp;(T_cosmic = 2.73 K)<br>SNR_dB = P_rx,dBm − P_noise,dBm</div>
         <p>The airborne communication node (ACN) models a body-fixed 4-sector quadrant array (0°, 90°, 180°, 270° boresights: forward, starboard, aft, port) with ITU-R F.1336 parabolic azimuth/elevation roll-off (−12(Δφ/θ_3dB)² dB, θ_3dB = 65°), dynamic centripetal aircraft bank-angle coupling (roll angle computed from airspeed and yaw turn-rate), and 1.5 dB handover hysteresis at quadrant crossover boundaries to prevent sector chattering.</p>
         <p>Slant-path atmospheric loss incorporates ITU-R P.676-13 two-component barometric scale-height gaseous absorption (integrating dry oxygen h_o = 6.0 km and water vapor h_w = 2.0 km exponential profiles). Precipitation attenuation uses ITU-R P.838-3 specific rain attenuation coupled with ITU-R P.839-4 0°C freezing isotherm partitioning (h_freeze = 4,800 m MSL in Ladakh), zeroing rain attenuation above the liquid-precipitation ceiling. Effective receiver noise couples directly to ITU-R P.618-14 sky-noise brightness temperature (ΔT_sky, ΔN_sky) driven by atmospheric and rain path absorption.</p>
         <p>Topographic diffraction implements ITU-R P.526-15 §4.5.1 Bullington double-horizon equivalent knife-edge diffraction coupled with ITU-R P.526-15 §4.2 physical DEM crest radius of curvature R_crest cylinder attenuation T(m, n) computed from adjacent terrain profile samples. A discrete eight-tier DVB-S2X / 3GPP Rel-17 NTN adaptive coding and modulation (ACM) table maps instantaneous SNR to spectral efficiency and physical PHY bitrate. Obstacle intersections force outage classification. The platform features active, opt-in High-Fidelity and Multi-Biome physics engines: Zheng-Xiao isotropic/non-isotropic Rician-Jakes small-scale multipath fading, polarization mismatch loss and cross-polarization discrimination (XPD), two-ray ground Fresnel reflection, ITU-R P.833 vegetation canopy clutter, Goldhirsh dust storm scattering, dynamic electronic warfare (FHSS/DSSS ECCM, MVDR spatial beamforming, ESM direction-finding, and LPI/LPD power control), and multi-ACN / 2D MANET mesh relay routing.</p>
@@ -4185,7 +4174,7 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
 
           <!-- Secondary Telemetry Line: LPI & GPS -->
           <div style="display:flex;justify-content:space-between;align-items:center;font-family:var(--mono);font-size:9px;color:#cbd5e1;background:rgba(255,255,255,0.03);padding:4px 6px;border-radius:4px">
-            <span id="eud-lpi-readout">[LPI] LPI TX: 30.0 dBm (-0% Sig)</span>
+            <span id="eud-lpi-readout">[LPI] LPI TX: 36.0 dBm (-0% Sig)</span>
             <span id="eud-gps-readout">GPS: 4210m MSL</span>
           </div>
 
@@ -4242,11 +4231,11 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
               <span class="kpi-badge badge-neutral" style="font-size:9.5px;padding:1px 6px">0 EXT DEPENDENCIES</span>
             </div>
             <div style="display:flex;flex-wrap:wrap;gap:8px">
-              <button type="button" id="btn-ai-buddy-mesh-toggle" class="btn" aria-pressed="true" style="font-size:11px;font-weight:600;padding:6px 12px;background:rgba(192,132,252,0.15);border:1px solid #c084fc;color:#c084fc;border-radius:4px;cursor:pointer">
-                [BUDDY] Buddy-Relay Squad Mesh: ON
+              <button type="button" id="btn-ai-buddy-mesh-toggle" class="btn" aria-pressed="false" style="font-size:11px;font-weight:600;padding:6px 12px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.15);color:var(--muted);border-radius:4px;cursor:pointer">
+                [BUDDY] Buddy-Relay Squad Mesh: OFF
               </button>
-              <button type="button" id="btn-ai-lpi-stealth-toggle" class="btn" aria-pressed="true" style="font-size:11px;font-weight:600;padding:6px 12px;background:rgba(251,191,36,0.15);border:1px solid #fbbf24;color:#fbbf24;border-radius:4px;cursor:pointer">
-                [LPI] AI LPI Stealth TX: ON
+              <button type="button" id="btn-ai-lpi-stealth-toggle" class="btn" aria-pressed="false" style="font-size:11px;font-weight:600;padding:6px 12px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.15);color:var(--muted);border-radius:4px;cursor:pointer">
+                [LPI] AI LPI Stealth TX: OFF
               </button>
               <button type="button" id="btn-ai-auto-heal-matrix-toggle" class="btn" aria-pressed="false" style="font-size:11px;font-weight:600;padding:6px 12px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.15);color:var(--muted);border-radius:4px;cursor:pointer">
                 [AI] Auto Squad Self-Healing: OFF
@@ -4308,7 +4297,7 @@ details.more>summary small{font-weight:400;color:var(--muted);margin-left:10px;m
                 <span id="badge-pillar-lpi-blackout" class="kpi-badge badge-neutral">LPI ACTIVE</span>
               </div>
               <div id="body-pillar-lpi-blackout" style="font-family:var(--mono);font-size:10.5px;color:#cbd5e1;line-height:1.45">
-                TX Power: 30.0 dBm | Margin: +2.5 dB | Blackout: None in next 15s.
+                TX Power: 36.0 dBm | Margin: +2.5 dB | Blackout: None in next 15s.
               </div>
             </div>
 

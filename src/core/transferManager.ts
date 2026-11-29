@@ -71,6 +71,15 @@ export function getDefaultPayloadBytes(trafficType: string): number {
   return 2560; // Default SOS / C2
 }
 
+/** Maps tactical traffic labels to canonical 3GPP 5QI QoS class identifiers */
+export function resolveTransferQosClass(trafficType: string): number {
+  const activeT = trafficType.toUpperCase();
+  if (activeT === 'VOICE' || activeT === 'PTT') return 65;
+  if (activeT === 'VIDEO') return 67;
+  if (activeT === 'PHOTO' || activeT === 'IMAGE') return 70;
+  return 69;
+}
+
 /** Parameters required for a 50 Hz discrete transfer state machine advancement step */
 export interface ActiveTransferStepParams {
   readonly activeNodes: readonly GroundNodeTrafficSubsystem[];
@@ -155,7 +164,8 @@ export class ActiveTransferManager {
     totalBytes: number,
     simTimeS: number,
     isBlocked: boolean,
-    customMessage?: string
+    customMessage?: string,
+    initialQueueDrops?: number
   ): void {
     const status = isBlocked ? 'BLOCKED_NLOS' : 'TRANSMITTING';
     const statusMessage = customMessage ?? (
@@ -176,7 +186,9 @@ export class ActiveTransferManager {
       statusMessage,
       startTimeS: simTimeS,
       ackTimeS: -1,
-      lastQueueDrops: 0,
+      lastQueueDrops: typeof initialQueueDrops === 'number' && Number.isFinite(initialQueueDrops)
+        ? Math.max(0, initialQueueDrops)
+        : -1,
       lastUpdateSimTimeS: simTimeS,
       currentRateBps: 0,
       etaS: null,
@@ -188,13 +200,6 @@ export class ActiveTransferManager {
    * Authoritative 50 Hz discrete simulation transfer state machine update.
    */
   public step(params: ActiveTransferStepParams): void {
-    const qosMap: Record<string, number> = {
-      SOS: 69, C2: 69, EMERGENCY: 69,
-      VOICE: 65, PTT: 65,
-      VIDEO: 67,
-      PHOTO: 70, IMAGE: 70,
-    };
-
     for (const node of params.activeNodes) {
       const nid = node.nodeId;
       const trans = this.transfers.get(nid);
@@ -210,7 +215,7 @@ export class ActiveTransferManager {
       }
 
       const activeT = (trans.activeType ?? 'SOS').toUpperCase();
-      const targetQos = qosMap[activeT] ?? 69;
+      const targetQos = resolveTransferQosClass(activeT);
       const pred = params.predStates.get(nid);
       const currState = pred?.currentState ?? NodeTerrainState.NORMAL_LOS;
       const ls = params.linkStatuses.get(nid);
@@ -228,6 +233,9 @@ export class ActiveTransferManager {
         typeof (node.queue as { getClassDropCount?: (q: number) => number }).getClassDropCount === 'function'
           ? node.queue.getClassDropCount(targetQos)
           : (node.queue.droppedDelayCount + node.queue.droppedOverflowCount);
+      if (trans.lastQueueDrops < 0) {
+        trans.lastQueueDrops = currDrops;
+      }
       const deltaDrops = Math.max(0, currDrops - trans.lastQueueDrops);
       trans.lastQueueDrops = currDrops;
 

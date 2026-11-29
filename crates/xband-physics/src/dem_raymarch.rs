@@ -412,7 +412,8 @@ pub fn compute_deygout_multiedge_profile(
     let (bullington_loss_db, _, _) =
         compute_bullington_profile(distances_m, elevations_m, wavelength_m, r_eff_m);
 
-    // Left secondary edge with anti-shoulder valley guard
+    // Left secondary edge with anti-shoulder valley guard (unbulged primary peak datum)
+    let z_peak = elevations_m[m_idx];
     let mut s1_idx: Option<usize> = None;
     let mut s1_nu = f64::NEG_INFINITY;
     if m_idx >= 2 && d_m > 1e-3 {
@@ -421,7 +422,7 @@ pub fn compute_deygout_multiedge_profile(
             if hi < elevations_m[i - 1] || hi < elevations_m[i + 1] {
                 continue;
             }
-            let min_peak = hi.min(elevations_m[m_idx]);
+            let min_peak = hi.min(z_peak);
             let has_valley = ((i + 1)..m_idx).any(|k| elevations_m[k] < min_peak - 1e-4);
             if !has_valley {
                 continue;
@@ -433,7 +434,7 @@ pub fn compute_deygout_multiedge_profile(
             }
             let sub_bulge = (d1a * d1b) * inv_2reff;
             let h_sub_eff = hi + sub_bulge;
-            let h_sub_chord = h0 + (d1a / d_m) * (h_eff_m - h0);
+            let h_sub_chord = h0 + (d1a / d_m) * (z_peak - h0);
             let nu_sub = (h_sub_eff - h_sub_chord)
                 * ((2.0 / wavelength_m) * (1.0 / d1a + 1.0 / d1b)).sqrt();
             if nu_sub > s1_nu {
@@ -443,7 +444,7 @@ pub fn compute_deygout_multiedge_profile(
         }
     }
 
-    // Right secondary edge with anti-shoulder valley guard
+    // Right secondary edge with anti-shoulder valley guard (unbulged primary peak datum)
     let mut s2_idx: Option<usize> = None;
     let mut s2_nu = f64::NEG_INFINITY;
     let d2_total = total_d - d_m;
@@ -453,7 +454,7 @@ pub fn compute_deygout_multiedge_profile(
             if hj < elevations_m[j - 1] || hj < elevations_m[j + 1] {
                 continue;
             }
-            let min_peak = hj.min(elevations_m[m_idx]);
+            let min_peak = hj.min(z_peak);
             let has_valley = ((m_idx + 1)..j).any(|k| elevations_m[k] < min_peak - 1e-4);
             if !has_valley {
                 continue;
@@ -465,7 +466,7 @@ pub fn compute_deygout_multiedge_profile(
             }
             let sub_bulge = (d2a * d2b) * inv_2reff;
             let h_sub_eff = hj + sub_bulge;
-            let h_sub_chord = h_eff_m + (d2a / d2_total) * (hn - h_eff_m);
+            let h_sub_chord = z_peak + (d2a / d2_total) * (hn - z_peak);
             let nu_sub = (h_sub_eff - h_sub_chord)
                 * ((2.0 / wavelength_m) * (1.0 / d2a + 1.0 / d2b)).sqrt();
             if nu_sub > s2_nu {

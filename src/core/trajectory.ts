@@ -16,6 +16,7 @@ import type { Position3D } from '../shared/types';
 import { validateClosedWaypointPath } from './waypoints';
 import type { QuadSectorAntennaEngine } from './antennaArray';
 import { CANONICAL_16_NODE_POSITIONS } from './nodeRegistry';
+import { THEATER_BIOMES } from './biomePhysics';
 
 export enum NodeTerrainState {
   NORMAL_LOS = 'NORMAL_LOS',
@@ -961,7 +962,8 @@ export class PredictiveLookAheadEngine {
           );
           const fsplJ = LinkBudgetEngine.computeFsplDb(dJ, this.rfConfig.carrierFrequencyHz, this.rfConfig.speedOfLight);
           const gasJ = LinkBudgetEngine.computeGaseousAttenuationDb(dJ, jZ, futureAcn[2], this.rfConfig.carrierFrequencyHz);
-          const rainJ = LinkBudgetEngine.computeRainAttenuationDb(dJ, this.envConfig, jZ, futureAcn[2]);
+          const freezingIsothermM = THEATER_BIOMES[this.terrainEngine.activeBiomeId]?.freezingIsothermM ?? 4800.0;
+          const rainJ = LinkBudgetEngine.computeRainAttenuationDb(dJ, this.envConfig, jZ, futureAcn[2], freezingIsothermM, this.rfConfig.carrierFrequencyHz);
           const lossJ = fsplJ + (jammerObs.diffractionLossDb ?? 0.0) + gasJ + rainJ + this.rfConfig.cableLossDb;
           const jammerSectorEval = antennaEngine.evaluateNodeSector(
             -999,
@@ -976,21 +978,22 @@ export class PredictiveLookAheadEngine {
           futureJammerInterferenceDbm = this.envConfig.jammerEirpDbm + gJammerSector - lossJ;
         }
 
-        const futureLs = this.linkBudgetEngine.evaluateLink(
-          'soldier',
+        const evalNodeType = ls?.nodeType ?? (nodeId === 0 ? 'mcp' : 'soldier');
+        const futureLs = this.linkBudgetEngine.evaluateLink({
+          nodeType: evalNodeType,
           slantRangeM,
-          futureObs.diffractionLossDb ?? 0.0,
-          this.rfConfig,
-          this.envConfig,
-          Boolean(futureObs.obstacleBlocked),
-          undefined,
-          futureSectorEval,
-          nodePos[2],
-          futureAcn[2],
-          futureObs.crestRadiusM,
-          futureObs.curvatureLossDb,
-          futureJammerInterferenceDbm
-        );
+          diffractionLossDb: futureObs.diffractionLossDb ?? 0.0,
+          rf: this.rfConfig,
+          env: this.envConfig,
+          obstacleBlocked: Boolean(futureObs.obstacleBlocked),
+          sectorEval: futureSectorEval,
+          nodeAltM: nodePos[2],
+          acnAltM: futureAcn[2],
+          crestRadiusM: futureObs.crestRadiusM,
+          curvatureLossDb: futureObs.curvatureLossDb,
+          jammerInterferenceDbm: futureJammerInterferenceDbm,
+          biomeId: this.terrainEngine.activeBiomeId,
+        });
         if (futureLs.isOutage || futureLs.bitrateBps <= 0) return true;
       }
       return false;
@@ -1042,7 +1045,8 @@ export class PredictiveLookAheadEngine {
           );
           const fsplJ = LinkBudgetEngine.computeFsplDb(dJ, this.rfConfig.carrierFrequencyHz, this.rfConfig.speedOfLight);
           const gasJ = LinkBudgetEngine.computeGaseousAttenuationDb(dJ, jZ, futureAcn[2], this.rfConfig.carrierFrequencyHz);
-          const rainJ = LinkBudgetEngine.computeRainAttenuationDb(dJ, this.envConfig, jZ, futureAcn[2]);
+          const freezingIsothermM = THEATER_BIOMES[this.terrainEngine.activeBiomeId]?.freezingIsothermM ?? 4800.0;
+          const rainJ = LinkBudgetEngine.computeRainAttenuationDb(dJ, this.envConfig, jZ, futureAcn[2], freezingIsothermM, this.rfConfig.carrierFrequencyHz);
           const lossJ = fsplJ + (jammerObs.diffractionLossDb ?? 0.0) + gasJ + rainJ + this.rfConfig.cableLossDb;
           const jammerSectorEval = antennaEngine.evaluateNodeSector(
             -999,
@@ -1058,21 +1062,22 @@ export class PredictiveLookAheadEngine {
         }
       }
 
-      const futureLs = this.linkBudgetEngine.evaluateLink(
-        'soldier',
+      const evalNodeType = ls?.nodeType ?? (nodeId === 0 ? 'mcp' : 'soldier');
+      const futureLs = this.linkBudgetEngine.evaluateLink({
+        nodeType: evalNodeType,
         slantRangeM,
-        futureObs.diffractionLossDb ?? 0.0,
-        this.rfConfig,
-        this.envConfig,
-        Boolean(futureObs.obstacleBlocked),
-        undefined,
-        futureSectorEval,
-        nodePos[2],
-        futureAcn[2],
-        futureObs.crestRadiusM,
-        futureObs.curvatureLossDb,
-        futureJammerInterferenceDbm
-      );
+        diffractionLossDb: futureObs.diffractionLossDb ?? 0.0,
+        rf: this.rfConfig,
+        env: this.envConfig,
+        obstacleBlocked: Boolean(futureObs.obstacleBlocked),
+        sectorEval: futureSectorEval,
+        nodeAltM: nodePos[2],
+        acnAltM: futureAcn[2],
+        crestRadiusM: futureObs.crestRadiusM,
+        curvatureLossDb: futureObs.curvatureLossDb,
+        jammerInterferenceDbm: futureJammerInterferenceDbm,
+        biomeId: this.terrainEngine.activeBiomeId,
+      });
 
       if (futureLs.isOutage || futureLs.bitrateBps <= 0) return true;
       if (ls && ls.bitrateBps > 0 && futureLs.bitrateBps <= 0.5 * ls.bitrateBps) return true;

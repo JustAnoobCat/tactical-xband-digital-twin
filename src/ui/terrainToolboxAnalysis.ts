@@ -14,7 +14,12 @@ import {
   METERS_PER_DEG_LAT,
   METERS_PER_DEG_LON,
 } from '../core/geodesy';
-import type { BiomeId } from '../core/biomePhysics';
+import {
+  THEATER_BIOMES,
+  computeGoldhirshDustAttenuationDb,
+  computeItuR833VegetationLossDb,
+  type BiomeId,
+} from '../core/biomePhysics';
 import { computeKnifeEdgeDiffractionLossDb } from '../core/rfPropagationMath';
 import { LinkBudgetEngine, MODCOD_TABLE, type LinkStatus } from '../core/linkBudget';
 import { buildLinkProfile, type LinkProfile, type LinkProfileSample } from '../core/linkProfile';
@@ -633,39 +638,6 @@ function resolveXBandRainCoefficients(carrierFrequencyHz: number): { kH: number;
   return { kH: 0.0188, alphaH: 1.217 };
 }
 
-function applyFrequencyScaledRainStatus(
-  status: LinkStatus,
-  rainRateMmH: number,
-  kH: number,
-  alphaH: number,
-  bandwidthHz: number,
-  obstacleBlocked: boolean,
-): LinkStatus {
-  if (rainRateMmH <= 0 || status.rainLossDb <= 0 || (kH === 0.00411 && alphaH === 1.39)) {
-    return status;
-  }
-  const scale = (kH * Math.pow(rainRateMmH, alphaH)) / (0.00411 * Math.pow(rainRateMmH, 1.39));
-  const newRainLossDb = Math.max(0, status.rainLossDb * scale);
-  const deltaLossDb = newRainLossDb - status.rainLossDb;
-  const newSnrDb = status.snrDb - deltaLossDb;
-  const modcod = LinkBudgetEngine.selectModCod(newSnrDb);
-  const isOutage = obstacleBlocked || modcod.name === 'LINK_OUTAGE';
-  const spectralEfficiency = isOutage ? 0.0 : modcod.spectralEfficiencyBpsHz;
-  const bitrateBps = isOutage ? 0.0 : spectralEfficiency * bandwidthHz;
-  return {
-    ...status,
-    rainLossDb: newRainLossDb,
-    totalLossDb: status.totalLossDb + deltaLossDb,
-    prxDbm: status.prxDbm - deltaLossDb,
-    snrDb: newSnrDb,
-    modcodName: modcod.name,
-    spectralEfficiency,
-    bitrateBps,
-    bitrateMbps: bitrateBps / 1.0e6,
-    isOutage,
-  };
-}
-
 /**
  * Mode 2: Evaluates single-hop or multi-segment polyline transect with full RF link budget,
  * dominant Fresnel crest, height deltas, O(N) specular reflection, k-sweep, and M3 rain sensitivity.
@@ -901,30 +873,29 @@ export function evaluateTransect(
       rainStatusReason = 'COINCIDENT';
     } else {
       const { kH, alphaH } = resolveXBandRainCoefficients(ctx.rfConfig.carrierFrequencyHz);
-      const rawLinkStatus = linkEngine.evaluateLink(
+      const activeBiomeId = ctx.terrainEngine.activeBiomeId;
+      linkStatus = linkEngine.evaluateLink({
         nodeType,
-        d3D,
-        obstruction.diffractionLossDb,
-        ctx.rfConfig,
+        slantRangeM: d3D,
+        diffractionLossDb: obstruction.diffractionLossDb,
+        rf: ctx.rfConfig,
         env,
-        effObstacleBlocked,
-      );
-      linkStatus = applyFrequencyScaledRainStatus(
-        rawLinkStatus,
-        rainRateMmH,
-        kH,
-        alphaH,
-        ctx.rfConfig.channelBandwidthHz,
-        effObstacleBlocked,
-      );
-      const zeroStatus = linkEngine.evaluateLink(
+        obstacleBlocked: effObstacleBlocked,
+        nodeAltM: start.antennaMslM,
+        acnAltM: end.antennaMslM,
+        biomeId: activeBiomeId,
+      });
+      const zeroStatus = linkEngine.evaluateLink({
         nodeType,
-        d3D,
-        obstruction.diffractionLossDb,
-        ctx.rfConfig,
-        zeroRainEnv,
-        effObstacleBlocked,
-      );
+        slantRangeM: d3D,
+        diffractionLossDb: obstruction.diffractionLossDb,
+        rf: ctx.rfConfig,
+        env: zeroRainEnv,
+        obstacleBlocked: effObstacleBlocked,
+        nodeAltM: start.antennaMslM,
+        acnAltM: end.antennaMslM,
+        biomeId: activeBiomeId,
+      });
       zeroRainSnrDb = zeroStatus.snrDb;
 
       if (effObstacleBlocked) {
@@ -934,12 +905,53 @@ export function evaluateTransect(
         criticalRainRateMmH = 0;
         rainStatusReason = 'ALREADY_IN_OUTAGE';
       } else {
+        const evalSnrAtRain = (r: number): number => {
+          return linkEngine.evaluateLink({
+            nodeType,
+            slantRangeM: d3D,
+            diffractionLossDb: obstruction.diffractionLossDb,
+            rf: ctx.rfConfig,
+            env: new EnvironmentConfig({
+              ...env,
+              rainRateMmH: r,
+            }),
+            obstacleBlocked: effObstacleBlocked,
+            nodeAltM: start.antennaMslM,
+            acnAltM: end.antennaMslM,
+            biomeId: activeBiomeId,
+          }).snrDb;
+        };
+
         const lEffKm = Math.min(d3D / 1000, env.rainCellLengthKm);
-        criticalRainRateMmH =
+        const rApprox =
           lEffKm > 0
             ? Math.pow((zeroStatus.snrDb - OUTAGE_SNR_FLOOR_DB) / (kH * lEffKm), 1 / alphaH)
-            : null;
-        rainStatusReason = 'OK';
+            : 50.0;
+        let rHigh = Math.max(50.0, Number.isFinite(rApprox) ? rApprox * 2.0 : 50.0);
+        let snrHigh = evalSnrAtRain(rHigh);
+        while (snrHigh > OUTAGE_SNR_FLOOR_DB && rHigh < 100000.0) {
+          rHigh *= 2.0;
+          snrHigh = evalSnrAtRain(rHigh);
+        }
+
+        if (snrHigh > OUTAGE_SNR_FLOOR_DB) {
+          criticalRainRateMmH = null;
+          rainStatusReason = 'OK';
+        } else {
+          let rLow = 0.0;
+          let rMid = 0.0;
+          for (let iter = 0; iter < 56; iter++) {
+            rMid = 0.5 * (rLow + rHigh);
+            const snrMid = evalSnrAtRain(rMid);
+            if (snrMid > OUTAGE_SNR_FLOOR_DB) {
+              rLow = rMid;
+            } else {
+              rHigh = rMid;
+            }
+          }
+          criticalRainRateMmH = rMid;
+          rainStatusReason = 'OK';
+        }
       }
 
       for (let r = 0; r <= 50; r += 5) {
@@ -950,22 +962,17 @@ export function evaluateTransect(
           rainCellLengthKm: ctx.envConfig.rainCellLengthKm,
           atmosphericTemperatureK: ctx.envConfig.atmosphericTemperatureK,
         });
-        const rawSweepStatus = linkEngine.evaluateLink(
+        const st = linkEngine.evaluateLink({
           nodeType,
-          d3D,
-          obstruction.diffractionLossDb,
-          ctx.rfConfig,
-          sweepEnv,
-          effObstacleBlocked,
-        );
-        const st = applyFrequencyScaledRainStatus(
-          rawSweepStatus,
-          r,
-          kH,
-          alphaH,
-          ctx.rfConfig.channelBandwidthHz,
-          effObstacleBlocked,
-        );
+          slantRangeM: d3D,
+          diffractionLossDb: obstruction.diffractionLossDb,
+          rf: ctx.rfConfig,
+          env: sweepEnv,
+          obstacleBlocked: effObstacleBlocked,
+          nodeAltM: start.antennaMslM,
+          acnAltM: end.antennaMslM,
+          biomeId: activeBiomeId,
+        });
         rainSweep.push({
           rainRateMmH: r,
           snrDb: st.snrDb,
@@ -1567,7 +1574,11 @@ export function computeSiteProbeViewshed(
   const rssiGridDbm = new Float32Array(nAzimuths * nRings);
   sinrGrid.fill(Number.NaN);
   rssiGridDbm.fill(Number.NaN);
-  const txPowerDbm = Number.isFinite(input.txPowerDbm) ? (input.txPowerDbm as number) : 30.0;
+  const defaultSoldierTxPowerDbm =
+    Number.isFinite(ctx.rfConfig?.soldierTxPowerDbm) ? ctx.rfConfig.soldierTxPowerDbm : 36.0;
+  const txPowerDbm = Number.isFinite(input.txPowerDbm)
+    ? (input.txPowerDbm as number)
+    : defaultSoldierTxPowerDbm;
   const horizonMask: HorizonMaskBin[] = [];
 
   const siteDem = sampleDemSafe(ctx.terrainEngine, input.xM, input.yM);
@@ -1686,6 +1697,13 @@ export function computeSiteProbeViewshed(
     ? (ctx.rfConfig as { implementationMarginDb: number }).implementationMarginDb
     : 2.5;
   const linkGainBudgetDbm = txPowerDbm + acnGainDbi + rxGainDbi - cableLossDb - implMarginDb;
+  const biomeId = ctx.terrainEngine.activeBiomeId;
+  const biomeDef = THEATER_BIOMES[biomeId] ?? THEATER_BIOMES.alpine_mountain;
+  const freezingIsothermM = biomeDef.freezingIsothermM ?? 4800.0;
+  const carrierFreqGhz = carrierFreqHz / 1e9;
+  const foliageRegime = biomeId === 'tropical_jungle' ? 'tropical-dense' : 'temperate-woodland';
+  const rxNoiseFactor = Math.pow(10.0, rxNoiseFigureDb / 10.0);
+  const tRxK = atmosphericTempK * (rxNoiseFactor - 1.0);
   const acnAlt = ctx.acnPositionMslM?.[2] ?? 5000;
   const targetAglM = input.targetAglM ?? 2.0;
   const obstacles = input.includeObstacles ? ctx.terrainEngine.obstacleField.all : [];
@@ -1834,10 +1852,36 @@ export function computeSiteProbeViewshed(
         d3D,
         observerMslM,
         zTgt,
-        ctx.rfConfig.carrierFrequencyHz,
+        carrierFreqHz,
       );
-      const rssiDbm = linkGainBudgetDbm - fsplDb - gasLossDb - diffLossDb - obsLossDb;
-      const sinrDb = rssiDbm - noiseFloorDbm;
+      const rainLossDb = LinkBudgetEngine.computeRainAttenuationDb(
+        d3D,
+        ctx.envConfig,
+        observerMslM,
+        zTgt,
+        freezingIsothermM,
+        carrierFreqHz,
+      );
+      const tgtAglEff = input.targetMode === 'acn_alt' ? Math.max(1.5, acnAlt - tgtDem.elevationM) : targetAglM;
+      const sinElev = Math.max(Math.abs(dz) / Math.max(1.0, d3D), 0.15);
+      const foliageLossDb =
+        biomeDef.defaultFoliageDepthM > 0
+          ? computeItuR833VegetationLossDb(carrierFreqGhz, biomeDef.defaultFoliageDepthM, foliageRegime, sinElev)
+          : 0.0;
+      const dustLossDb =
+        biomeDef.defaultDustVisibilityKm < 10.0
+          ? computeGoldhirshDustAttenuationDb(carrierFreqGhz, d3D / 1000.0, biomeDef.defaultDustVisibilityKm, input.observerAglM, tgtAglEff)
+          : 0.0;
+      const aAtmDb = gasLossDb + rainLossDb;
+      const tauAtm = Math.pow(10.0, -aAtmDb / 10.0);
+      const tSkyK = 275.0 * (1.0 - tauAtm) + 2.73 * tauAtm;
+      const tSysK = tSkyK + tRxK;
+      const cellNoiseDbm =
+        Number.isFinite(tSysK) && tSysK > 0
+          ? 10.0 * Math.log10(Math.max(boltzmann * tSysK * channelBandwidthHz, 1e-24) * 1000.0)
+          : noiseFloorDbm;
+      const rssiDbm = linkGainBudgetDbm - fsplDb - gasLossDb - rainLossDb - foliageLossDb - dustLossDb - diffLossDb - obsLossDb;
+      const sinrDb = rssiDbm - cellNoiseDbm;
 
       statusGrid[cellIdx] = cellStatus;
       rssiGridDbm[cellIdx] = rssiDbm;
@@ -1849,7 +1893,7 @@ export function computeSiteProbeViewshed(
       if (sinrDb < minSinrDb) minSinrDb = sinrDb;
       if (sinrDb > maxSinrDb) maxSinrDb = sinrDb;
       if (sinrDb >= 10.0) strongCount++;
-      else if (sinrDb >= 0.0) marginalCount++;
+      else if (sinrDb >= OUTAGE_SNR_FLOOR_DB) marginalCount++;
       else outageCount++;
 
       // Update horizon mask and upper convex crest stack with (dh, tgtDem.elevationM)

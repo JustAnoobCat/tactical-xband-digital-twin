@@ -1060,9 +1060,9 @@ export function evaluateFastLinkSinr(
     }
   }
 
-  const diffLossDb = isLoS
-    ? 0.0
-    : Math.min(50.0, computeKnifeEdgeDiffractionLossDb(maxNu));
+  const diffLossDb = maxNu > -0.78
+    ? Math.min(50.0, computeKnifeEdgeDiffractionLossDb(maxNu))
+    : 0.0;
 
   const slantRangeKm = Math.max(0.01, slantDistM / 1000.0);
   const fsplDb = computeFsplDb(slantDistM, rfFreqHz, SPEED_OF_LIGHT_M_S);
@@ -1175,7 +1175,8 @@ export function evaluateAiBuddyRelayRescue(
       channelBandwidthHz
     );
 
-    if (peerLink.sinrDb < -2.85) continue; // Peer link in outage
+    const outageFloorDb = MODCOD_TABLE[MODCOD_TABLE.length - 1]?.minSnrDb ?? -1.5;
+    if (peerLink.sinrDb < outageFloorDb) continue; // Peer link in outage
     const { bitrateMbps: peerRateMbps } = getModcodFromSinr(peerLink.sinrDb, channelBandwidthHz);
     if (peerRateMbps <= 0.0) continue;
 
@@ -1339,7 +1340,7 @@ export function computeAiSkyShepherdUavOffset(
   const txPowerDbm = rfConfig?.soldierTxPowerDbm ?? AI_LINK_BUDGET_CONSTANTS.txPowerDbm;
   const txGainDbi = rfConfig?.soldierAntennaGainDbi ?? AI_LINK_BUDGET_CONSTANTS.txGainDbi;
   const rxGainDbi = rfConfig?.acnAntennaGainDbi ?? AI_LINK_BUDGET_CONSTANTS.rxGainDbi;
-  const minModcodSnrDb = MODCOD_TABLE[MODCOD_TABLE.length - 1]?.minSnrDb ?? -2.85;
+  const minModcodSnrDb = MODCOD_TABLE[MODCOD_TABLE.length - 1]?.minSnrDb ?? -1.5;
 
   const dxPinned = pinnedX - currentAcnCenter[0];
   const dyPinned = pinnedY - currentAcnCenter[1];
@@ -1493,7 +1494,8 @@ export function predictNodeBlackoutCountdown(
   rfFreqHz: number = DEFAULT_AI_RF_FREQ_HZ,
   channelBandwidthHz: number = AI_LINK_BUDGET_CONSTANTS.channelBandwidthHz
 ): AiBlackoutForecastResult {
-  if (currentIsOutage || currentSinrDb < -2.85) {
+  const outageFloorDb = MODCOD_TABLE[MODCOD_TABLE.length - 1]?.minSnrDb ?? -1.5;
+  if (currentIsOutage || currentSinrDb < outageFloorDb) {
     return {
       blackoutImminent: false,
       blackoutInSeconds: null,
@@ -1539,7 +1541,7 @@ export function predictNodeBlackoutCountdown(
       channelBandwidthHz
     );
 
-    if (link.sinrDb < -2.85) {
+    if (link.sinrDb < outageFloorDb) {
       if (firstOutageS === null) {
         firstOutageS = dt;
       }

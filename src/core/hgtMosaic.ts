@@ -651,8 +651,8 @@ export function stitchHgtTiles(
   const tileCenterLonDeg = (minLon + maxLon) / 2.0;
   const metersPerDegLon = computeMetersPerDegLon(tileCenterLatDeg);
   const isLadakhRegion =
-    Math.abs(tileCenterLatDeg - THEATER_ORIGIN_LAT_DEG) <= 5.0 &&
-    Math.abs(tileCenterLonDeg - THEATER_ORIGIN_LON_DEG) <= 5.0;
+    Math.abs(tileCenterLatDeg - THEATER_ORIGIN_LAT_DEG) <= 2.0 &&
+    Math.abs(tileCenterLonDeg - THEATER_ORIGIN_LON_DEG) <= 2.0;
   const rawMinX = (minLon - THEATER_ORIGIN_LON_DEG) * metersPerDegLon;
   const rawMaxX = (maxLon - THEATER_ORIGIN_LON_DEG) * metersPerDegLon;
   const rawMinY = (minLat - THEATER_ORIGIN_LAT_DEG) * HGT_METERS_PER_DEG_LAT;

@@ -1143,6 +1143,7 @@ export interface ConstellationWorkerContext {
   terrain?: TerrainEngine;
   rfConfig?: RFConfig;
   envConfig?: EnvironmentConfig;
+  trueAirspeedMps?: number;
 }
 
 export interface ConstellationWorkerStepOutput {
@@ -1250,9 +1251,13 @@ export function stepConstellationWorkerSystem(ctx: ConstellationWorkerContext): 
   }
 
   // 6. Aerodynamics, Endurance & CFIT
+  const trueAirspeedMps =
+    ctx.trueAirspeedMps !== undefined && Number.isFinite(ctx.trueAirspeedMps) && ctx.trueAirspeedMps > 0
+      ? ctx.trueAirspeedMps
+      : 60.0;
   const aero = evaluateHighAltAerodynamics({
     altitudeMslM: liveAltitudeM,
-    trueAirspeedMps: 60.0,
+    trueAirspeedMps,
     trackHeadingDeg: primaryAcnHdgDeg,
     windSpeedMs,
     windDirectionDeg,

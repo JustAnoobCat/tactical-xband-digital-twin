@@ -783,10 +783,18 @@ export function formatDmsComponent(deg: number, isLatitude: boolean): string {
   if (!Number.isFinite(deg)) return '--';
   const sign = deg >= 0 ? 1 : -1;
   const absVal = Math.abs(deg);
-  const d = Math.floor(absVal);
+  let d = Math.floor(absVal);
   const remMinutes = (absVal - d) * 60.0;
-  const m = Math.floor(remMinutes);
-  const s = (remMinutes - m) * 60.0;
+  let m = Math.floor(remMinutes);
+  let s = Math.round((remMinutes - m) * 600.0) / 10.0;
+  if (s >= 60.0) {
+    s = 0.0;
+    m += 1;
+  }
+  if (m >= 60) {
+    m = 0;
+    d += 1;
+  }
 
   const hemisphere = isLatitude
     ? sign >= 0 ? 'N' : 'S'

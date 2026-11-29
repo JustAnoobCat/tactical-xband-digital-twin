@@ -133,7 +133,17 @@ function testAc2PhysicsParityAndCoverage(): void {
   const zB = ctx.acnPositionMslM![2];
   const obs = engine.evaluateTerrainObstruction([ptA.xM, ptA.yM, zA], [ptB.xM, ptB.yM, zB], ctx.rfConfig, ctx.envConfig);
   const d3D = Math.hypot(ptB.xM - ptA.xM, ptB.yM - ptA.yM, zB - zA);
-  const lb = new LinkBudgetEngine().evaluateLink('soldier', d3D, obs.diffractionLossDb, ctx.rfConfig, ctx.envConfig, obs.obstacleBlocked);
+  const lb = new LinkBudgetEngine().evaluateLink({
+    nodeType: 'soldier',
+    slantRangeM: d3D,
+    diffractionLossDb: obs.diffractionLossDb,
+    rf: ctx.rfConfig,
+    env: ctx.envConfig,
+    obstacleBlocked: obs.obstacleBlocked,
+    nodeAltM: zA,
+    acnAltM: zB,
+    biomeId: engine.activeBiomeId,
+  });
 
   assert.ok(Math.abs(seg.diffractionLossDb - obs.diffractionLossDb) < 1e-6, 'diffractionLossDb matches TerrainEngine');
   assert.ok(Math.abs(seg.minClearanceM - obs.minClearanceM) < 1e-6, 'minClearanceM matches TerrainEngine');
@@ -261,14 +271,17 @@ function testAc5RainPhaseAAndAc6GatesAndAc7PhaseA(): void {
   ], { includeObstacles: false, nodeType: 'soldier' });
   const rCrit = okRes.segments[0].criticalRainRateMmH;
   assert.ok(rCrit !== null && rCrit > 0, `Expected positive R_crit, got ${rCrit}`);
-  const lbCheck = new LinkBudgetEngine().evaluateLink(
-    'soldier',
-    okRes.segments[0].slantDistanceM,
-    okRes.segments[0].diffractionLossDb,
-    ctx.rfConfig,
-    new EnvironmentConfig({ ...ctx.envConfig, rainRateMmH: rCrit! }),
-    false,
-  );
+  const lbCheck = new LinkBudgetEngine().evaluateLink({
+    nodeType: 'soldier',
+    slantRangeM: okRes.segments[0].slantDistanceM,
+    diffractionLossDb: okRes.segments[0].diffractionLossDb,
+    rf: ctx.rfConfig,
+    env: new EnvironmentConfig({ ...ctx.envConfig, rainRateMmH: rCrit! }),
+    obstacleBlocked: false,
+    nodeAltM: okRes.segments[0].start.antennaMslM,
+    acnAltM: okRes.segments[0].end.antennaMslM,
+    biomeId: flatEngine.activeBiomeId,
+  });
   assert.ok(Math.abs(lbCheck.snrDb - (-1.5)) < 1e-6, `SNR at R_crit equals -1.5 dB outage floor, got ${lbCheck.snrDb}`);
 
   // Empty transect check -> zero NaN

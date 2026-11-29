@@ -273,25 +273,26 @@ export class PolarViewshedEngine {
     const crestRadiusM = options?.crestRadiusM ?? obs.crestRadiusM;
     const curvatureLossDb = options?.curvatureLossDb ?? obs.curvatureLossDb;
 
-    const linkStatus = this.linkBudgetEngine.evaluateLink(
+    const linkStatus = this.linkBudgetEngine.evaluateLink({
       nodeType,
-      slantDistM,
-      obs.diffractionLossDb,
+      slantRangeM: slantDistM,
+      diffractionLossDb: obs.diffractionLossDb,
       rf,
       env,
-      obs.obstacleBlocked,
+      obstacleBlocked: obs.obstacleBlocked,
       customTxPowerDbm,
       sectorEval,
-      cellPos[2],
-      acnPos[2],
+      nodeAltM: cellPos[2],
+      acnAltM: acnPos[2],
       crestRadiusM,
       curvatureLossDb,
-      jammerDbm,
-      0,
-      0,
-      0,
-      options?.customRxGainDbi
-    );
+      jammerInterferenceDbm: jammerDbm,
+      radialVelocityMs: 0,
+      dopplerShiftHz: 0,
+      dopplerRateHzS: 0,
+      customRxGainDbi: options?.customRxGainDbi,
+      biomeId: terrain.activeBiomeId,
+    });
 
     return {
       position: cellPos,
@@ -439,9 +440,12 @@ export class PolarViewshedEngine {
     const pNoiseW = rf.boltzmannConstant * tSysK * rf.channelBandwidthHz;
     const pNoiseDbm = 10.0 * Math.log10(Math.max(pNoiseW, 1e-24) * 1000.0);
 
-    // Contested EW Jammer interference coupling into active sector
+    // Contested EW Jammer interference coupling into active sector (legacy global or multi-equipment EW)
     let pNoiseAndInterferenceDbm = pNoiseDbm;
-    if (env.jammerEnabled && jammerInterferenceBySector !== undefined) {
+    const hasFiniteSectorJammer =
+      jammerInterferenceBySector !== undefined &&
+      jammerInterferenceBySector.some((v) => Number.isFinite(v));
+    if ((env.jammerEnabled || hasFiniteSectorJammer) && jammerInterferenceBySector !== undefined) {
       const jammerInterferenceDbm = jammerInterferenceBySector[activeSectorId];
       if (Number.isFinite(jammerInterferenceDbm)) {
         const pNoiseMw = Math.pow(10.0, pNoiseDbm / 10.0);
@@ -518,6 +522,9 @@ export class PolarViewshedEngine {
     const { txPowerDbm: soldierTxPowerDbm, antennaGainDbi: soldierAntennaGainDbi } =
       rf.getTransmitterParams('soldier');
     const freezingIsothermM = THEATER_BIOMES[terrain.activeBiomeId]?.freezingIsothermM ?? 4800.0;
+    const hasFiniteSectorJammer =
+      jammerInterferenceBySector !== undefined &&
+      jammerInterferenceBySector.some((v) => Number.isFinite(v));
     return {
       numBearings: NUM_AZIMUTHS,
       numRanges: NUM_RANGES,
@@ -545,7 +552,7 @@ export class PolarViewshedEngine {
       rainRateMmH: env.rainRateMmH ?? 0.0,
       rainCellLengthKm: env.rainCellLengthKm ?? 10.0,
       freezingIsothermM,
-      jammerEnabled: Boolean(env.jammerEnabled),
+      jammerEnabled: Boolean(env.jammerEnabled) || hasFiniteSectorJammer,
       jammerBySector: jammerInterferenceBySector,
     };
   }
@@ -812,7 +819,8 @@ export class PolarViewshedEngine {
     groundNodes: readonly { position: readonly [number, number] | Position3D; nodeId: number }[],
     rf: RFConfig,
     env: EnvironmentConfig,
-    orbitPhasesCount: number = 12
+    orbitPhasesCount: number = 12,
+    jammerInterferenceBySector?: readonly [number, number, number, number]
   ): RelayAdvisorReport {
     const fallbackTerrainElev = PolarViewshedEngine.resolveFallbackTerrainElevationM(terrain);
 
@@ -946,8 +954,17 @@ export class PolarViewshedEngine {
           const effNoiseTempK = t0 * (noiseFactor - 1.0) + tSkyK;
           let totalInterfNoiseW = rf.boltzmannConstant * effNoiseTempK * rf.channelBandwidthHz;
 
-          // Optional EW jammer ingress at ACN
-          if (env.jammerEnabled && env.jammerPosEnu) {
+          // Optional EW jammer ingress at ACN (multi-equipment sector jammers or legacy global jammer)
+          const hasFiniteSectorJammer =
+            jammerInterferenceBySector !== undefined &&
+            jammerInterferenceBySector.some((v) => Number.isFinite(v));
+          if ((env.jammerEnabled || hasFiniteSectorJammer) && jammerInterferenceBySector !== undefined) {
+            const activeSectorIdx = Math.round(nearestSectorCenter / 90.0) % 4;
+            const jSectorDbm = jammerInterferenceBySector[activeSectorIdx];
+            if (Number.isFinite(jSectorDbm)) {
+              totalInterfNoiseW += Math.pow(10.0, (jSectorDbm - 30.0) / 10.0);
+            }
+          } else if (env.jammerEnabled && env.jammerPosEnu) {
             const jPos = env.jammerPosEnu;
             const dJamM = Math.max(Math.hypot(acnPos[0] - jPos[0], acnPos[1] - jPos[1], acnPos[2] - jPos[2]), 1.0);
             const jObs = terrain.evaluateTerrainObstruction(jPos, acnPos, rf, env, 300.0);

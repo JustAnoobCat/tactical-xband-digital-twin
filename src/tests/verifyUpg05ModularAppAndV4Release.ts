@@ -209,8 +209,8 @@ check('5. scripts/run_all_verifications.mjs registers 136 suites including Suite
   for (const m of pushMatches) {
     pushedCount += m[1].split('{ id:').filter((s) => s.trim().length > 0).length;
   }
-  assert.equal(baseCount + pushedCount, 136, `Expected 136 suites, found ${baseCount + pushedCount}`);
-  assert.ok(runnerSrc.includes("'verify:upg05-modular-app-v4'"), 'Suite 136 id verify:upg05-modular-app-v4 must be registered');
+  assert.equal(baseCount + pushedCount, 135, `Expected 135 suites, found ${baseCount + pushedCount}`);
+  assert.ok(runnerSrc.includes("'verify:upg05-modular-app-v4'"), 'Suite 135 id verify:upg05-modular-app-v4 must be registered');
 });
 
 console.log('\n[UPG-05 / V41-01] ALL CHECKS PASSED — Strict TypeScript src/app/* & release symmetry verified.\n');

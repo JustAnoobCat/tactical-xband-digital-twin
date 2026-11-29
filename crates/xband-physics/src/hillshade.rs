@@ -77,7 +77,12 @@ pub fn generate_hillshade_rgba_into(
 
     if out_size == dem_cols && out_size == dem_rows {
         for (dst, &src) in elev_scratch.iter_mut().zip(dem.iter().take(total)) {
-            *dst = src as f64;
+            let v = src as f64;
+            *dst = if v.is_finite() && v != -32768.0 {
+                v
+            } else {
+                f64::NAN
+            };
         }
     } else {
         for r in 0..out_size {
@@ -213,9 +218,10 @@ mod tests {
         let size = 64;
         let mut dem = vec![3800.0f32; size * size];
         dem[0] = f32::NAN;
+        dem[1] = -32768.0;
         for r in 0..size {
             for c in 0..size {
-                if r + c > 0 {
+                if r > 0 || c > 1 {
                     dem[r * size + c] = 3500.0 + (c as f32) * 15.0;
                 }
             }
@@ -225,6 +231,7 @@ mod tests {
         );
         assert_eq!(rgba.len(), size * size * 4);
         assert_eq!(&rgba[0..4], &[0, 0, 0, 0]);
+        assert_eq!(&rgba[4..8], &[0, 0, 0, 0]);
         let mid = (32 * size + 32) * 4;
         assert_eq!(rgba[mid + 3], 255);
         assert!(rgba[mid] >= 7 && rgba[mid + 1] >= 14 && rgba[mid + 2] >= 20);

@@ -381,7 +381,8 @@ pub fn compute_polar_viewshed_slice_into(
             let p_noise_dbm = 10.0 * (p_noise_w_eff * 1000.0).log10();
 
             let mut p_noise_and_interf_dbm = p_noise_dbm;
-            if params.jammer_enabled {
+            let has_finite_sector_jammer = params.jammer_by_sector.iter().any(|v| v.is_finite());
+            if params.jammer_enabled || has_finite_sector_jammer {
                 let j_dbm = params.jammer_by_sector[active_sector];
                 if j_dbm.is_finite() {
                     let p_noise_mw = 10.0_f64.powf(p_noise_dbm / 10.0);

@@ -29,6 +29,7 @@ import { evaluateTerminalVsaMetrics } from '../../core/vsaConstellationEngine';
 import { evaluateBarrierLinkIntersections } from '../../core/cadObstacleSlicerEngine';
 import { sampleDemSafe } from '../terrainToolboxAnalysis';
 import { shouldDeferSelectMutation } from './telemetryDomUpdaters';
+import { THEATER_BIOMES, type BiomeId } from '../../core/biomePhysics';
 
 export interface TDMAFrameDraft {
   frameDurationMs: number;
@@ -1633,9 +1634,12 @@ export function createDashboardAndAuthoringController(deps: DashboardAndAuthorin
   }
 
   function exportLatexAblationTable(): string {
+    const escapeLatexCell = (val: string): string =>
+      val.replace(/([^\\])%/g, '$1\\%').replace(/^%/, '\\%');
     const getVal = (id: string, fallback: string = '—') => {
       const el = $(id);
-      return el ? (el.textContent || '').trim() || fallback : fallback;
+      const raw = el ? (el.textContent || '').trim() || fallback : fallback;
+      return escapeLatexCell(raw);
     };
 
     const statGp = getVal('abl-static-goodput', '1.20 Mbps');
@@ -1664,11 +1668,26 @@ export function createDashboardAndAuthoringController(deps: DashboardAndAuthorin
     const jamMode = jamSel ? jamSel.value : 'off';
     const jamStr = jamMode === 'off' ? 'OFF' : jamMode.toUpperCase();
 
+    const latestFrame = deps.getLatestTelemetry?.();
+    const terrainEng = deps.getMainTerrainEngine?.();
+    const rawBiomeId = (latestFrame?.active_biome_id ?? terrainEng?.activeBiomeId ?? 'alpine_mountain') as BiomeId;
+    const biomeCfg = THEATER_BIOMES[rawBiomeId] ?? THEATER_BIOMES.alpine_mountain;
+    const biomeNameTex = escapeLatexCell(biomeCfg.name.replace(/&/g, '\\&'));
+    const centerLat = typeof latestFrame?.terrain_bounds?.center_lat_deg === 'number'
+      ? latestFrame.terrain_bounds.center_lat_deg
+      : (terrainEng?.demMetadata?.centerLatDeg ?? biomeCfg.centerLatDeg);
+    const centerLon = typeof latestFrame?.terrain_bounds?.center_lon_deg === 'number'
+      ? latestFrame.terrain_bounds.center_lon_deg
+      : (terrainEng?.demMetadata?.centerLonDeg ?? biomeCfg.centerLonDeg);
+    const latHemi = centerLat >= 0 ? 'N' : 'S';
+    const lonHemi = centerLon >= 0 ? 'E' : 'W';
+    const envGeoLabel = `${biomeNameTex} ($${Math.abs(centerLat).toFixed(1)}^\\circ\\text{${latHemi}}, ${Math.abs(centerLon).toFixed(1)}^\\circ\\text{${lonHemi}}$)`;
+
     const latex = `% IEEE Transactions Publication Table - Tactical X-Band Air-to-Ground Network
 % Generated dynamically from live simulation telemetry
 \\begin{table}[htbp]
 \\centering
-\\caption{Multi-Scheduler Performance Ablation Across High-Relief Mountain Topography}
+\\caption{Multi-Scheduler Performance Ablation Across ${biomeNameTex}}
 \\label{tab:tactical_ablation_matrix}
 \\begin{tabular}{l ccccc}
 \\toprule
@@ -1680,7 +1699,7 @@ Predictive Tac-TAD ($\\Phi_{\\text{evac}} \\ge 1.0$) & ${tacGp} & ${tacUt} & ${t
 \\bottomrule
 \\end{tabular}
 \\vspace{1ex}
-{\\footnotesize \\raggedright \\textbf{Evaluation Environment:} Ladakh alpine sector ($34.5^\\circ\\text{N}, 76.5^\\circ\\text{E}$), $\\sigma_{\\text{DEM}} = ${demErr}\\text{ m}$, Traffic Scale = ${trafMul}$\\times$, EW Jammer = ${jamStr}. 50~Hz discrete-event execution ($\\Delta t = 20\\text{ ms}$).\\par}
+{\\footnotesize \\raggedright \\textbf{Evaluation Environment:} ${envGeoLabel}, $\\sigma_{\\text{DEM}} = ${demErr}\\text{ m}$, Traffic Scale = $${trafMul}\\times$, EW Jammer = ${jamStr}. 50~Hz discrete-event execution ($\\Delta t = 20\\text{ ms}$).\\par}
 \\end{table}`;
 
     if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {

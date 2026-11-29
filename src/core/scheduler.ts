@@ -1319,7 +1319,9 @@ export class TerrainAwareDynamicScheduler extends DropTrackingScheduler {
         // Pass 2: Work-Conserving Deficit Drainage
         // Redistribute leftover sector airtime fairly to backlogged candidates without adding guard intervals
         if (secRemainingUlTimeS > 0.0001) {
-          const maxAllowedSlot = this.enablePredictiveLookahead ? Math.min(0.016, tUlAvailable) : maxReactiveSlot;
+          const maxAllowedSlot = this.enablePredictiveLookahead
+            ? Math.min(0.016, tUlAvailable)
+            : Math.min(this.config.maxSlotDurationS, tUlAvailable);
           for (let i = 0; i < candidatePlan.length && secRemainingUlTimeS > 0.0001; i++) {
             const plan = candidatePlan[i];
             if (plan.remainingBacklogBits <= 0) continue;
@@ -1577,7 +1579,9 @@ export class TerrainAwareDynamicScheduler extends DropTrackingScheduler {
 
     // Pass 2: Work-Conserving Deficit Drainage
     if (remainingUlTimeS > 0.0001) {
-      const maxAllowedSlot = this.enablePredictiveLookahead ? Math.min(0.016, tUlAvailable) : maxReactiveSlot;
+      const maxAllowedSlot = this.enablePredictiveLookahead
+        ? Math.min(0.016, tUlAvailable)
+        : Math.min(this.config.maxSlotDurationS, tUlAvailable);
       for (let i = 0; i < candidatePlan.length && remainingUlTimeS > 0.0001; i++) {
         const plan = candidatePlan[i];
         if (plan.remainingBacklogBits <= 0) continue;

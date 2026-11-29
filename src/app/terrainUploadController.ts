@@ -898,17 +898,28 @@ export function initTerrainUploadController(ctx: AppContext): void {
       maxZ = 15;
     }
 
+    const meta =
+      mainTerrainEngine?.demMetadata ??
+      (mainTerrainEngine?.activeBiomeId ? BIOME_DEM_METADATA[mainTerrainEngine.activeBiomeId] : undefined);
     const boundsLike = state.activeTerrainBounds;
     let minLat = 34.2;
     let maxLat = 34.8;
     let minLon = 76.2;
     let maxLon = 76.8;
 
-    if (boundsLike && Number.isFinite(boundsLike.centerLatDeg) && Number.isFinite(boundsLike.centerLonDeg)) {
-      const cLat = boundsLike.centerLatDeg!;
-      const cLon = boundsLike.centerLonDeg!;
-      const dLat = (boundsLike.halfHeightM ?? 15000) / 111000;
-      const dLon = (boundsLike.halfWidthM ?? 15000) / (111000 * Math.cos((cLat * Math.PI) / 180));
+    const cLat =
+      (meta && Number.isFinite(meta.centerLatDeg) ? meta.centerLatDeg : undefined) ??
+      (boundsLike && Number.isFinite(boundsLike.centerLatDeg) ? boundsLike.centerLatDeg : undefined);
+    const cLon =
+      (meta && Number.isFinite(meta.centerLonDeg) ? meta.centerLonDeg : undefined) ??
+      (boundsLike && Number.isFinite(boundsLike.centerLonDeg) ? boundsLike.centerLonDeg : undefined);
+
+    if (typeof cLat === 'number' && typeof cLon === 'number') {
+      const halfH = (meta && Number.isFinite(meta.halfHeightM) ? meta.halfHeightM : boundsLike?.halfHeightM) ?? 15000;
+      const halfW = (meta && Number.isFinite(meta.halfWidthM) ? meta.halfWidthM : boundsLike?.halfWidthM) ?? 15000;
+      const cosLat = Math.max(0.1, Math.cos((cLat * Math.PI) / 180));
+      const dLat = Math.min(1.5, Math.max(0.05, halfH / 111000));
+      const dLon = Math.min(1.5, Math.max(0.05, halfW / (111000 * cosLat)));
       minLat = cLat - dLat;
       maxLat = cLat + dLat;
       minLon = cLon - dLon;

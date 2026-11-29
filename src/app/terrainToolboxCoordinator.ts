@@ -1841,26 +1841,6 @@ export function initTerrainToolboxCoordinator(ctx: AppContext) {
           refreshTerrainToolbox();
           actions.drawRadar();
         },
-        getWorkspaceSnapshot: () => ({
-          activeMode: state.tbActiveMode,
-          toolMode: state.terrainToolMode,
-          stageViewMode: state.stageViewMode,
-          radarRangeM: state.currentRadarRangeM,
-          backdropMode: state.tbBackdropMode,
-          transectWaypoints: state.tbTransectWaypoints,
-          transectResult: state.tbTransectResult,
-          rulerMetrics: state.tbRulerMetrics,
-          rulerEvaluation: state.tbRulerEvaluation,
-          probeSite: state.tbProbeSite,
-          cursorProbeLive: state.tbCursorProbeLive,
-          viewshedResult: state.tbViewshedResult,
-          aoSwathBox: state.tbAoSwathBox,
-          aoSwathReport: state.tbAoSwathReport,
-        }),
-        openToolboxInspector: (m: string) => {
-          setTerrainToolboxExpanded(true);
-          setTbMode(m, false);
-        },
         applyDemQuickPreset: (id: string) => window.applyDemQuickPreset?.(id),
       })
     );

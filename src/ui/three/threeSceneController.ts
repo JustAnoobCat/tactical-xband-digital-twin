@@ -196,6 +196,7 @@ export class ThreeSceneController extends ThreeSceneManager {
       const cvdMode = readActiveCanvasCvdMode();
       this.volumetricRfLayer.update(this.latestFrame, { selectedNodeId, cvdMode });
     }
+    this.markSceneDirty();
   }
 
   public getVolumetricRfOptions(): VolumetricRfOptions {

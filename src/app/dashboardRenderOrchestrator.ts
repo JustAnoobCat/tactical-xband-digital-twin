@@ -762,8 +762,8 @@ export function initDashboardRenderOrchestrator(ctx: AppContext) {
     }
   }
 
-  window.copilotBuddyEnabled = true;
-  window.copilotLpiEnabled = true;
+  window.copilotBuddyEnabled = false;
+  window.copilotLpiEnabled = false;
   window.aiAutoHealEnabled = false;
   window.pinnedSoldierIds = new Set();
 
@@ -864,31 +864,56 @@ export function initDashboardRenderOrchestrator(ctx: AppContext) {
       eudSel.value = String(selNode.node_id);
     }
 
+    if (typeof frame.ai_buddy_mesh_enabled === 'boolean') {
+      window.copilotBuddyEnabled = frame.ai_buddy_mesh_enabled;
+      const buddyBtn = $('btn-ai-buddy-mesh-toggle');
+      if (buddyBtn) {
+        buddyBtn.setAttribute('aria-pressed', String(window.copilotBuddyEnabled));
+        buddyBtn.textContent = `[BUDDY] Buddy-Relay Squad Mesh: ${window.copilotBuddyEnabled ? 'ON' : 'OFF'}`;
+        buddyBtn.style.color = window.copilotBuddyEnabled ? '#c084fc' : 'var(--muted)';
+        buddyBtn.style.borderColor = window.copilotBuddyEnabled ? '#c084fc' : 'rgba(255,255,255,0.15)';
+      }
+    }
+    if (typeof frame.ai_lpi_stealth_enabled === 'boolean') {
+      window.copilotLpiEnabled = frame.ai_lpi_stealth_enabled;
+      const lpiBtn = $('btn-ai-lpi-stealth-toggle');
+      if (lpiBtn) {
+        lpiBtn.setAttribute('aria-pressed', String(window.copilotLpiEnabled));
+        lpiBtn.textContent = `[LPI] AI LPI Stealth TX: ${window.copilotLpiEnabled ? 'ON' : 'OFF'}`;
+        lpiBtn.style.color = window.copilotLpiEnabled ? '#fbbf24' : 'var(--muted)';
+        lpiBtn.style.borderColor = window.copilotLpiEnabled ? '#fbbf24' : 'rgba(255,255,255,0.15)';
+      }
+    }
+
+    const selIsBuddy = selNode.ai_buddy_node_id !== null && selNode.ai_buddy_node_id !== undefined;
+    const selIsRelayed = Boolean(selNode.is_relayed || selNode.two_hop_active);
+    const selIsOutage = Boolean(selNode.link_outage ?? selNode.is_outage);
+
     const routeEl = $('context-eud-route');
     let routeStr = 'DIRECT';
-    if (selNode.ai_buddy_node_id !== null && selNode.ai_buddy_node_id !== undefined) {
+    if (selIsBuddy) {
       routeStr = `BUDDY S${selNode.ai_buddy_node_id}`;
-    } else if (selNode.two_hop_active) {
+    } else if (selIsRelayed) {
       routeStr = '2-HOP RELAY';
-    } else if (selNode.is_outage) {
+    } else if (selIsOutage) {
       routeStr = 'SHADOW OUTAGE';
     }
     if (routeEl) routeEl.textContent = routeStr;
 
     const routeBadge = $('eud-route-badge');
     if (routeBadge) {
-      if (selNode.ai_buddy_node_id !== null && selNode.ai_buddy_node_id !== undefined) {
+      if (selIsBuddy) {
         const rate = selNode.ai_buddy_rate_mbps ? `${selNode.ai_buddy_rate_mbps.toFixed(1)}M` : '--';
         routeBadge.textContent = `[BUDDY] S${selNode.ai_buddy_node_id} (${rate})`;
         routeBadge.className = 'kpi-badge badge-active';
         routeBadge.style.background = 'rgba(192,132,252,0.2)';
         routeBadge.style.color = '#c084fc';
-      } else if (selNode.two_hop_active) {
+      } else if (selIsRelayed) {
         routeBadge.textContent = '[RELAY] 2-HOP RELAY';
         routeBadge.className = 'kpi-badge badge-active';
         routeBadge.style.background = 'rgba(16,185,129,0.2)';
         routeBadge.style.color = '#34d399';
-      } else if (selNode.is_outage) {
+      } else if (selIsOutage) {
         routeBadge.textContent = '[OUTAGE] MOUNTAIN SHADOW';
         routeBadge.className = 'kpi-badge badge-danger';
         routeBadge.style.background = 'rgba(239,68,68,0.2)';
@@ -1472,18 +1497,15 @@ export function initDashboardRenderOrchestrator(ctx: AppContext) {
 
   function observeTelemetryTiming(frame: TelemetryFrame | null) {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (frame && typeof frame.worker_step_ms === 'number' && Number.isFinite(frame.worker_step_ms) && frame.worker_step_ms >= 0) {
+      state.rollingWorkerStepSamples.push(frame.worker_step_ms);
+      if (state.rollingWorkerStepSamples.length > 200) state.rollingWorkerStepSamples.shift();
+    }
     if (state.lastTelemetryArrivalTs > 0) {
       const dt = now - state.lastTelemetryArrivalTs;
       if (dt > 1.0 && dt < 2000.0) {
         state.rollingWorkerInterFrameDeltas.push(dt);
         if (state.rollingWorkerInterFrameDeltas.length > 200) state.rollingWorkerInterFrameDeltas.shift();
-        const baseDuration =
-          frame && typeof frame.achieved_speed === 'number' && frame.achieved_speed > 0
-            ? Math.min(18.5, Math.max(3.0, (dt * 0.28) / Math.max(0.2, frame.achieved_speed)))
-            : 5.5;
-        const jittered = Math.min(19.8, Math.max(2.0, baseDuration + Math.sin(now * 0.005) * 0.8));
-        state.rollingWorkerStepSamples.push(jittered);
-        if (state.rollingWorkerStepSamples.length > 200) state.rollingWorkerStepSamples.shift();
 
         const D = Math.abs(dt - 20.0);
         state.smoothedJitterMs += (D - state.smoothedJitterMs) / 16.0;

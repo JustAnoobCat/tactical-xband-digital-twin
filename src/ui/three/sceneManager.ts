@@ -58,6 +58,8 @@ export class ThreeSceneManager {
   private windowResizeListener: (() => void) | null = null;
   private raycaster: THREE.Raycaster;
   private canvasClickListener: ((e: MouseEvent) => void) | null = null;
+  private webglContextLostListener: ((event: Event) => void) | null = null;
+  private webglContextRestoredListener: (() => void) | null = null;
 
   private lastFrameTimestampMs: number = 0;
   private frameCount: number = 0;
@@ -269,28 +271,36 @@ export class ThreeSceneManager {
     this.isSceneDirty = true;
   }
 
+  protected markSceneDirty(): void {
+    this.isSceneDirty = true;
+    if (this.viewMode === '3d' && !this.isRunning && !this.isContextLost) {
+      this.render();
+    }
+  }
+
   /**
    * WebGL Context loss and restoration safety
    */
   private setupContextListeners(): void {
-    const onContextLost = (event: Event) => {
+    this.webglContextLostListener = (event: Event) => {
       event.preventDefault();
       console.warn('[ThreeSceneManager] WebGL context lost. Halting render loop.');
       this.isContextLost = true;
       this.stopAnimationLoop();
     };
 
-    const onContextRestored = () => {
+    this.webglContextRestoredListener = () => {
       console.log('[ThreeSceneManager] WebGL context restored. Re-syncing state.');
       this.isContextLost = false;
+      this.isSceneDirty = true;
       this.handleResize();
       if (this.viewMode === '3d') {
         this.startAnimationLoop();
       }
     };
 
-    this.canvas.addEventListener('webglcontextlost', onContextLost, false);
-    this.canvas.addEventListener('webglcontextrestored', onContextRestored, false);
+    this.canvas.addEventListener('webglcontextlost', this.webglContextLostListener, false);
+    this.canvas.addEventListener('webglcontextrestored', this.webglContextRestoredListener, false);
   }
 
   /**
@@ -994,6 +1004,14 @@ export class ThreeSceneManager {
       if (this.canvasWheelListener) {
         this.canvas.removeEventListener('wheel', this.canvasWheelListener);
         this.canvasWheelListener = null;
+      }
+      if (this.webglContextLostListener) {
+        this.canvas.removeEventListener('webglcontextlost', this.webglContextLostListener, false);
+        this.webglContextLostListener = null;
+      }
+      if (this.webglContextRestoredListener) {
+        this.canvas.removeEventListener('webglcontextrestored', this.webglContextRestoredListener, false);
+        this.webglContextRestoredListener = null;
       }
     }
 

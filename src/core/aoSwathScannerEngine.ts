@@ -245,12 +245,17 @@ export function evaluateAoSwathAnalysis(
       const cMaxX = cMinX + cellDx;
       const xc = (cMinX + cMaxX) * 0.5;
 
-      const zc = getElevationAt(xc, yc);
+      const rawZc = getElevationAt(xc, yc);
+      const zc = Number.isFinite(rawZc) ? rawZc : 0.0;
       sumElev += zc;
 
-      // Local slope via central difference
-      const dzX = getElevationAt(xc + slopeDelta, yc) - getElevationAt(xc - slopeDelta, yc);
-      const dzY = getElevationAt(xc, yc + slopeDelta) - getElevationAt(xc, yc - slopeDelta);
+      // Local slope via central difference (guarded for non-finite DEM voids)
+      const zPx = getElevationAt(xc + slopeDelta, yc);
+      const zMx = getElevationAt(xc - slopeDelta, yc);
+      const zPy = getElevationAt(xc, yc + slopeDelta);
+      const zMy = getElevationAt(xc, yc - slopeDelta);
+      const dzX = (Number.isFinite(zPx) ? zPx : zc) - (Number.isFinite(zMx) ? zMx : zc);
+      const dzY = (Number.isFinite(zPy) ? zPy : zc) - (Number.isFinite(zMy) ? zMy : zc);
       const grad = Math.hypot(dzX, dzY) / (2.0 * slopeDelta);
       const slopeDeg = (Math.atan(grad) * 180.0) / Math.PI;
       sumSlope += slopeDeg;
@@ -261,6 +266,7 @@ export function evaluateAoSwathAnalysis(
       const dy = yAcn - yc;
       const dz = zAcn - zAnt;
       const { horizDistM: dHorizM, slantDistM: d3dM } = computeSlantAndHorizDistance(dx, dy, dz);
+      const effWavelengthM = effRf.wavelengthM > 0 ? effRf.wavelengthM : DEFAULT_X_BAND_WAVELENGTH_M;
 
       // 16-Step Curved Earth Ray-Marching
       let maxNu = -999.0;
@@ -272,6 +278,9 @@ export function evaluateAoSwathAnalysis(
         const sx = xc + u * dx;
         const sy = yc + u * dy;
         const zDem = getElevationAt(sx, sy);
+        if (!Number.isFinite(zDem)) {
+          continue;
+        }
 
         // Curvature bulge along chord
         const chordBulgeM = computeEarthBulgeM(sM, dHorizM - sM, DEFAULT_K_FACTOR, DEFAULT_EARTH_RADIUS_M);
@@ -285,7 +294,7 @@ export function evaluateAoSwathAnalysis(
         const intrusionM = effTerrainZ - rayZ;
         const d1 = Math.max(1.0, sM);
         const d2 = Math.max(1.0, dHorizM - sM);
-        const nu = intrusionM * Math.sqrt((2.0 / DEFAULT_X_BAND_WAVELENGTH_M) * (1.0 / d1 + 1.0 / d2));
+        const nu = intrusionM * Math.sqrt((2.0 / effWavelengthM) * (1.0 / d1 + 1.0 / d2));
         if (nu > maxNu) {
           maxNu = nu;
         }
@@ -312,7 +321,7 @@ export function evaluateAoSwathAnalysis(
       const azRatio = offBoresightDeg / AO_LINK_BUDGET.hpbwAzDeg;
       const rollOffLossDb = Math.min(12.0 * azRatio * azRatio, AO_LINK_BUDGET.maxRollOffDb);
 
-      // Canonical 8.0 GHz Link Budget Calculation via LinkBudgetEngine
+      // Canonical X-Band Link Budget Calculation via LinkBudgetEngine
       const linkStatus = AO_LINK_ENGINE.evaluateLink({
         nodeType: 'soldier',
         slantRangeM: Math.max(1.0, d3dM),
@@ -336,11 +345,11 @@ export function evaluateAoSwathAnalysis(
 
       const selectedModcodName = linkStatus.modcodName;
 
-      // Zone Classification
+      // Zone Classification (canonical OUTAGE_SNR_FLOOR_DB = -1.5 dB)
       let zoneClass: AoZoneClass;
       if (sinrDb >= 12.0 && isLineOfSight) {
         zoneClass = 'HIGH_RATE_LOS';
-      } else if (sinrDb >= -2.85) {
+      } else if (sinrDb >= -1.5) {
         zoneClass = 'MARGINAL_DIFFRACTED';
       } else {
         zoneClass = 'DEAD_ZONE_OUTAGE';

@@ -23,12 +23,6 @@ import {
   type ProbeHeatmapPalette,
 } from './terrainToolboxCharts';
 import { buildNodeAddCommand } from './nodeInventory';
-import {
-  createWorkspaceTilesManager,
-  type WorkspaceTilesManager,
-  type WorkspaceTilesTelemetryInput,
-  type WorkspaceTileId,
-} from './workspaceTilesManager';
 import { shouldDeferSelectMutation } from './controllers/telemetryDomUpdaters';
 
 export interface ProbeHeatmapConfig {
@@ -1602,9 +1596,6 @@ export interface ToolboxPrecisionUiDeps {
   readonly onAutoSizeObstacleHeight?: () => void;
   readonly onObstacleStyleChange?: () => void;
   readonly onSetActiveObstacleHeight?: (heightM: number) => void;
-  readonly getWorkspaceTelemetryInput?: () => WorkspaceTilesTelemetryInput;
-  readonly onActivateWorkspaceMode?: (mode: WorkspaceTileId, autoArm: boolean) => void;
-  readonly onOpenWorkspaceInspector?: (mode: WorkspaceTileId) => void;
   readonly onApplyDemPreset?: (presetId: string) => void;
 }
 
@@ -1662,7 +1653,6 @@ export function createToolboxPrecisionUi(deps: ToolboxPrecisionUiDeps = {}): Too
   let mounted = false;
   let unitSystem: 'metric' | 'nautical' = 'metric';
   let lastSnapshot: ToolboxPrecisionSnapshot = {};
-  let workspaceTiles: WorkspaceTilesManager | null = null;
 
   const getDoc = (): Document | null => deps.documentRef ?? (typeof document !== 'undefined' ? document : null);
 
@@ -2215,37 +2205,6 @@ export function createToolboxPrecisionUi(deps: ToolboxPrecisionUiDeps = {}): Too
       syncShapeTiles();
       syncMatTiles();
     }
-
-    // Mount Workspace Tiles concurrent multi-panel overlay on radar map
-    if (deps.getWorkspaceTelemetryInput && !workspaceTiles) {
-      workspaceTiles = createWorkspaceTilesManager({
-        getTelemetryInput: deps.getWorkspaceTelemetryInput,
-        onActivateTool: (mode, autoArm) => deps.onActivateWorkspaceMode?.(mode, autoArm),
-        onOpenInspector: (mode) => deps.onOpenWorkspaceInspector?.(mode),
-        onApplyDemPreset: (presetId) => deps.onApplyDemPreset?.(presetId),
-        onFitDem: () => deps.onFitDem?.(),
-        onStartMeasureTwoPoint: () => deps.onArmMeasure2Pt?.(),
-        onSwapTransect: () => deps.onSwapTransectAB?.(),
-        onClearMeasure: () => deps.onClearMeasure?.(),
-        onArmProbePick: () => deps.onArmProbePick?.(),
-        onProbeSnapBest: () => deps.onSnapProbeBestPeak?.(),
-        onClearProbe: () => deps.onClearProbe?.(),
-        onQuickAoBox: (sizeKm) => deps.onQuickAoBox?.(sizeKm),
-        onArmRegionDraw: () => deps.onArmRegionDraw?.(),
-        onArmObstaclePlace: () => deps.onArmObstaclePlace?.(),
-        onBlockFirstNodeLink: () => {
-          const sel = doc.getElementById('tb-obs-target-node-select') as HTMLSelectElement | null;
-          let nodeId = sel && sel.value && sel.value !== 'none' ? Number(sel.value) : NaN;
-          if (!Number.isFinite(nodeId)) {
-            const input = deps.getWorkspaceTelemetryInput?.();
-            if (typeof input?.firstGroundNodeId === 'number') nodeId = input.firstGroundNodeId;
-          }
-          if (Number.isFinite(nodeId)) deps.onBlockNodeLink?.(nodeId);
-        },
-        onAutoSizeObstacle: () => deps.onAutoSizeObstacleHeight?.(),
-      });
-      workspaceTiles.mount();
-    }
   }
 
   function sync(snapshot: ToolboxPrecisionSnapshot): void {
@@ -2419,7 +2378,6 @@ export function createToolboxPrecisionUi(deps: ToolboxPrecisionUiDeps = {}): Too
       });
     }
     syncNodeDropdown(doc, snapshot.groundNodes);
-    workspaceTiles?.sync();
   }
 
   return { mount, sync };
@@ -2793,61 +2751,6 @@ export function createToolboxRuntimeBridge(rt: any): ToolboxPrecisionUiDeps {
       rt.recomputeCadObstacleAnalysis?.();
       rt.setStatus?.(`Barrier height set to ${hM} m.`);
       redraw();
-    },
-    getWorkspaceTelemetryInput: (): WorkspaceTilesTelemetryInput => {
-      const snap = rt.getWorkspaceSnapshot?.() || {};
-      const te = rt.getTerrainEngine?.();
-      const tel = rt.getLatestTelemetry?.();
-      const ed = rt.getObstacleEditor?.();
-      const nodes = Array.isArray(tel?.nodes_telemetry) ? tel.nodes_telemetry : [];
-      const firstNode = nodes.find((n: any) => Number.isFinite(Number(n?.node_id)));
-      const meta = te?.getMetadata?.() || te?.metadata || null;
-      const sectorEl =
-        typeof document !== 'undefined'
-          ? (document.getElementById('dem-sector-select') as HTMLSelectElement | null)
-          : null;
-      const elevRange = te?.getElevationRange?.() || null;
-      return {
-        activeMode: snap.activeMode,
-        toolMode: snap.toolMode,
-        stageViewMode: snap.stageViewMode,
-        radarRangeM: snap.radarRangeM,
-        backdropMode: snap.backdropMode,
-        terrainSource: meta?.source || (te?.mode === 'real' ? 'Ladakh SRTM' : 'Synthetic DEM'),
-        terrainSector: sectorEl?.value || te?.biomeId || '',
-        terrainElevMinM: Number.isFinite(elevRange?.min) ? elevRange.min : (Number.isFinite(meta?.minElevM) ? meta.minElevM : null),
-        terrainElevMaxM: Number.isFinite(elevRange?.max) ? elevRange.max : (Number.isFinite(meta?.maxElevM) ? meta.maxElevM : null),
-        terrainGridSize: meta?.width && meta?.height ? `${meta.width}×${meta.height}` : '512×512',
-        transectWaypoints: snap.transectWaypoints,
-        transectResult: snap.transectResult,
-        rulerMetrics: snap.rulerMetrics,
-        rulerEvaluation: snap.rulerEvaluation,
-        transectSnrLabel:
-          typeof document !== 'undefined'
-            ? (document.getElementById('tb-transect-snr')?.textContent?.trim() || '')
-            : '',
-        transectFresnelLabel:
-          typeof document !== 'undefined'
-            ? (document.getElementById('tb-transect-fresnel')?.textContent?.trim() || '')
-            : '',
-        probeSite: snap.probeSite,
-        cursorProbeLive: snap.cursorProbeLive,
-        viewshedResult: snap.viewshedResult,
-        aoSwathBox: snap.aoSwathBox,
-        aoSwathReport: snap.aoSwathReport,
-        obstacles: ed?.draft || [],
-        obsSelectedId: rt.getObsSelectedId?.() ?? ed?.selectedId ?? null,
-        cadObstacleReport: rt.getCadObstacleReport?.() ?? null,
-        groundNodeCount: nodes.length,
-        firstGroundNodeId: firstNode ? Number(firstNode.node_id) : null,
-      };
-    },
-    onActivateWorkspaceMode: (mode, autoArm) => {
-      rt.setTbMode?.(mode, autoArm);
-      rt.refreshTerrainToolbox?.();
-    },
-    onOpenWorkspaceInspector: (mode) => {
-      rt.openToolboxInspector?.(mode);
     },
     onApplyDemPreset: (presetId) => {
       rt.applyDemQuickPreset?.(presetId);

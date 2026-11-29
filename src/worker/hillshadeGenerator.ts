@@ -97,8 +97,8 @@ export function computeHillshadeHypsometricRgb(z: number): [number, number, numb
  * Dedicated hillshade generator encapsulating relief computation and caching.
  */
 export class HillshadeGenerator {
-  private cachedRealHillshade: { grid: number[][]; demRef: Float32Array | null; size: number } | null = null;
-  private cachedSynthHillshade: { grid: number[][]; size: number } | null = null;
+  private cachedRealHillshade: { grid: number[][]; demRef: Float32Array | null; size: number; cacheKey: string } | null = null;
+  private cachedSynthHillshade: { grid: number[][]; size: number; cacheKey: string } | null = null;
   private currentGrid: number[][] = [];
 
   constructor(private readonly defaultEngine?: TerrainEngine) {}
@@ -109,12 +109,12 @@ export class HillshadeGenerator {
   }
 
   /** Read-only snapshot of cached real DEM hillshade entry */
-  public get realCache(): Readonly<{ grid: number[][]; demRef: Float32Array | null; size: number }> | null {
+  public get realCache(): Readonly<{ grid: number[][]; demRef: Float32Array | null; size: number; cacheKey: string }> | null {
     return this.cachedRealHillshade;
   }
 
   /** Read-only snapshot of cached synthetic hillshade entry */
-  public get synthCache(): Readonly<{ grid: number[][]; size: number }> | null {
+  public get synthCache(): Readonly<{ grid: number[][]; size: number; cacheKey: string }> | null {
     return this.cachedSynthHillshade;
   }
 
@@ -160,13 +160,17 @@ export class HillshadeGenerator {
     const size = gridSize;
     const isReal = engine.terrainMode === 'real' && engine.hasRealDem && engine.realDemGrid !== null;
     const bounds = engine.getTerrainBoundsTelemetry();
+    const meta = engine.demMetadata ?? REAL_LADAKH_DEM_METADATA;
+    const hasCustomElevFn = Boolean((engine as unknown as { customElevationFn?: unknown }).customElevationFn);
+    const cacheKey = `${engine.activeBiomeId}|${meta.tileName ?? ''}|${meta.rasterWidth}x${meta.rasterHeight}|${bounds.minX.toFixed(1)},${bounds.maxX.toFixed(1)},${bounds.minY.toFixed(1)},${bounds.maxY.toFixed(1)}|${meta.minElevationM ?? 0}`;
 
-    // Check cache first to avoid recomputing static DEM hillshades
-    if (isReal) {
+    // Check cache first to avoid recomputing static DEM hillshades (bypass if custom elevation hook active)
+    if (!hasCustomElevFn && isReal) {
       if (
         this.cachedRealHillshade &&
         this.cachedRealHillshade.demRef === engine.realDemGrid &&
-        this.cachedRealHillshade.size === size
+        this.cachedRealHillshade.size === size &&
+        this.cachedRealHillshade.cacheKey === cacheKey
       ) {
         this.currentGrid = this.cachedRealHillshade.grid;
         return {
@@ -186,10 +190,11 @@ export class HillshadeGenerator {
           },
         };
       }
-    } else {
+    } else if (!hasCustomElevFn) {
       if (
         this.cachedSynthHillshade &&
-        this.cachedSynthHillshade.size === size
+        this.cachedSynthHillshade.size === size &&
+        this.cachedSynthHillshade.cacheKey === cacheKey
       ) {
         this.currentGrid = this.cachedSynthHillshade.grid;
         return {
@@ -211,12 +216,10 @@ export class HillshadeGenerator {
       }
     }
 
-    const meta = engine.demMetadata ?? REAL_LADAKH_DEM_METADATA;
     const stepX = isReal ? (bounds.maxX - bounds.minX) / (size - 1) : (THEATER_HALF_M * 2.0) / (size - 1);
     const stepY = isReal ? (bounds.maxY - bounds.minY) / (size - 1) : (THEATER_HALF_M * 2.0) / (size - 1);
 
     // Optional WASM acceleration path for real DEM grids (exact pure-TS fallback below)
-    const hasCustomElevFn = Boolean((engine as unknown as { customElevationFn?: unknown }).customElevationFn);
     if (isWasmPhysicsReady() && isReal && !hasCustomElevFn && engine.realDemGrid && size >= 2) {
       const rgba = wasmGenerateHillshadeRgba(
         engine.realDemGrid,
@@ -244,6 +247,7 @@ export class HillshadeGenerator {
           grid: wasmGrid,
           demRef: engine.realDemGrid,
           size,
+          cacheKey,
         };
         this.currentGrid = wasmGrid;
         return {
@@ -375,18 +379,22 @@ export class HillshadeGenerator {
       grid.push(rowPack);
     }
 
-    // Cache generated hillshade
-    if (isReal) {
-      this.cachedRealHillshade = {
-        grid,
-        demRef: engine.realDemGrid,
-        size,
-      };
-    } else {
-      this.cachedSynthHillshade = {
-        grid,
-        size,
-      };
+    // Cache generated hillshade (skip caching when custom elevation hook is active)
+    if (!hasCustomElevFn) {
+      if (isReal) {
+        this.cachedRealHillshade = {
+          grid,
+          demRef: engine.realDemGrid,
+          size,
+          cacheKey,
+        };
+      } else {
+        this.cachedSynthHillshade = {
+          grid,
+          size,
+          cacheKey,
+        };
+      }
     }
 
     this.currentGrid = grid;

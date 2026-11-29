@@ -40,6 +40,7 @@ pub struct RuntimeDiagnostics {
     pub arch: &'static str,
     pub pid: u32,
     pub tiles_root: String,
+    pub csp_mode: &'static str,
     pub airgap_enforced: bool,
 }
 
@@ -52,7 +53,8 @@ fn get_runtime_diagnostics(app: tauri::AppHandle) -> Result<RuntimeDiagnostics, 
         arch: std::env::consts::ARCH,
         pid: std::process::id(),
         tiles_root: tiles_root.to_string_lossy().into_owned(),
-        airgap_enforced: true,
+        csp_mode: "provisioning_allowlist",
+        airgap_enforced: false,
     })
 }
 

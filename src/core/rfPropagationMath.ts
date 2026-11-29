@@ -422,7 +422,8 @@ export function computeDeygoutMultiEdgeDiffraction(
   const bullingtonLossDb = bullingtonResult.lossDb;
 
   // Step 2 & 3: Anti-Shoulder Guard & Secondary Edge Evaluation
-  // Left sub-path: Tx (0, h0) -> Primary Peak m (dM, hEffM)
+  // Left sub-path: Tx (0, h0) -> Primary Peak m (dM, zPeak) with exact sub-path Earth bulge
+  const zPeak = elevationsM[m];
   let s1Idx = -1;
   let s1Nu = -Infinity;
   let s1DistM = 0.0;
@@ -436,7 +437,7 @@ export function computeDeygoutMultiEdgeDiffraction(
 
       // Must be separated from primary peak m by a genuine valley / dip
       let hasValley = false;
-      const minPeakHeight = Math.min(hi, elevationsM[m]);
+      const minPeakHeight = Math.min(hi, zPeak);
       for (let k = i + 1; k < m; k++) {
         if (elevationsM[k] < minPeakHeight - 1e-4) {
           hasValley = true;
@@ -449,10 +450,10 @@ export function computeDeygoutMultiEdgeDiffraction(
       const d1b = dM - d1a;
       if (d1a <= 0.0 || d1b <= 0.0) continue;
 
-      // Sub-path Earth bulge and chord
+      // Sub-path Earth bulge and chord (unbulged endpoint datum + sub-path bulge on interior sample)
       const subBulge = (d1a * d1b) * inv2Reff;
       const hSubEff = hi + subBulge;
-      const hSubChord = h0 + (d1a / dM) * (hEffM - h0);
+      const hSubChord = h0 + (d1a / dM) * (zPeak - h0);
       const hSubObs = hSubEff - hSubChord;
       const nuSub = hSubObs * Math.sqrt((2.0 / wavelengthM) * (1.0 / d1a + 1.0 / d1b));
 
@@ -464,7 +465,7 @@ export function computeDeygoutMultiEdgeDiffraction(
     }
   }
 
-  // Right sub-path: Primary Peak m (0, hEffM) -> Rx (totalD - dM, hN)
+  // Right sub-path: Primary Peak m (0, zPeak) -> Rx (totalD - dM, hN) with exact sub-path Earth bulge
   let s2Idx = -1;
   let s2Nu = -Infinity;
   let s2DistM = 0.0;
@@ -479,7 +480,7 @@ export function computeDeygoutMultiEdgeDiffraction(
 
       // Must be separated from primary peak m by a genuine valley / dip
       let hasValley = false;
-      const minPeakHeight = Math.min(hj, elevationsM[m]);
+      const minPeakHeight = Math.min(hj, zPeak);
       for (let k = m + 1; k < j; k++) {
         if (elevationsM[k] < minPeakHeight - 1e-4) {
           hasValley = true;
@@ -492,10 +493,10 @@ export function computeDeygoutMultiEdgeDiffraction(
       const d2b = d2Total - d2a;
       if (d2a <= 0.0 || d2b <= 0.0) continue;
 
-      // Sub-path Earth bulge and chord
+      // Sub-path Earth bulge and chord (unbulged endpoint datum + sub-path bulge on interior sample)
       const subBulge = (d2a * d2b) * inv2Reff;
       const hSubEff = hj + subBulge;
-      const hSubChord = hEffM + (d2a / d2Total) * (hN - hEffM);
+      const hSubChord = zPeak + (d2a / d2Total) * (hN - zPeak);
       const hSubObs = hSubEff - hSubChord;
       const nuSub = hSubObs * Math.sqrt((2.0 / wavelengthM) * (1.0 / d2a + 1.0 / d2b));
 

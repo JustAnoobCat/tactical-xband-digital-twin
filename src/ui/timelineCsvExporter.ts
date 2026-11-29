@@ -391,7 +391,8 @@ export function generateSpatialFramesCsv(
             const slot = baseSlot + nid;
             const flags = cols.nodeFlags[slot];
             writer.comma();
-            writer.writeFixed(cols.nodeSnrDb[slot] / 100.0, 2);
+            const rawSnr = cols.nodeSnrDb[slot];
+            writer.writeFixed(rawSnr === -32768 ? Number.NaN : rawSnr / 100.0, 2);
             writer.comma();
             writer.writeInt((flags & 1) !== 0 ? 1 : 0);
             writer.comma();
@@ -406,7 +407,8 @@ export function generateSpatialFramesCsv(
             const nid = cols.nodeIds[slot];
             if (nid < nodeCount) {
               slotPresent[nid] = 1;
-              slotSnr[nid] = cols.nodeSnrDb[slot] / 100.0;
+              const rawSnr = cols.nodeSnrDb[slot];
+              slotSnr[nid] = rawSnr === -32768 ? Number.NaN : rawSnr / 100.0;
               slotFlags[nid] = cols.nodeFlags[slot];
             }
           }

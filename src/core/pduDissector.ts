@@ -133,40 +133,46 @@ export function getModcodIdentifier(name: string, spectralEff: number = 1.0): nu
     .replace(/[\s_-]+/g, '');
 
   if (compact.includes('64APSK')) {
+    if (compact.includes('1/2')) return 0x43;
+    if (compact.includes('2/3')) return 0x44;
     if (compact.includes('3/4')) return 0x40;
     if (compact.includes('4/5')) return 0x41;
     if (compact.includes('5/6')) return 0x42;
-    return 0x40;
+    return 0x4f;
   }
   if (compact.includes('32APSK')) {
+    if (compact.includes('1/2')) return 0x34;
+    if (compact.includes('2/3')) return 0x35;
     if (compact.includes('3/4')) return 0x30;
     if (compact.includes('4/5')) return 0x31;
     if (compact.includes('5/6')) return 0x32;
     if (compact.includes('8/9')) return 0x33;
-    return 0x30;
+    return 0x3f;
   }
   if (compact.includes('16QAM') || compact.includes('QAM16')) {
     if (compact.includes('1/2')) return 0x28;
     if (compact.includes('2/3')) return 0x29;
     if (compact.includes('3/4')) return 0x2a;
     if (compact.includes('5/6')) return 0x2b;
-    return 0x2a;
+    return 0x2f;
   }
   if (compact.includes('16APSK')) {
+    if (compact.includes('1/2')) return 0x25;
     if (compact.includes('2/3')) return 0x20;
     if (compact.includes('3/4')) return 0x21;
     if (compact.includes('4/5')) return 0x22;
     if (compact.includes('5/6')) return 0x23;
     if (compact.includes('8/9')) return 0x24;
-    return 0x21;
+    return 0x27;
   }
   if (compact.includes('8PSK')) {
+    if (compact.includes('1/2')) return 0x15;
     if (compact.includes('3/5')) return 0x10;
     if (compact.includes('2/3')) return 0x11;
     if (compact.includes('3/4')) return 0x12;
     if (compact.includes('5/6')) return 0x13;
     if (compact.includes('8/9')) return 0x14;
-    return 0x12;
+    return 0x1f;
   }
   if (compact.includes('QPSK')) {
     if (compact.includes('1/4')) return 0x01;
@@ -180,13 +186,13 @@ export function getModcodIdentifier(name: string, spectralEff: number = 1.0): nu
     if (compact.includes('5/6')) return 0x09;
     if (compact.includes('8/9')) return 0x0a;
     if (compact.includes('9/10')) return 0x0b;
-    return 0x04;
+    return 0x0f;
   }
   if (compact.includes('BPSK')) {
     if (compact.includes('1/4')) return 0x50;
     if (compact.includes('1/3')) return 0x51;
     if (compact.includes('1/2')) return 0x52;
-    return 0x51;
+    return 0x5f;
   }
   return Math.max(1, Math.min(255, Math.round(spectralEff * 32)));
 }

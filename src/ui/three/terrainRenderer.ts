@@ -142,23 +142,26 @@ export function buildOptimizedTerrainGeometrySet(
 ): TerrainGeometryBuildResult {
   let meshGeometry: THREE.BufferGeometry;
 
-  if (enforceDecimationLimit || resolution === 'fast128') {
+  const effectiveResolution: TerrainMeshResolution =
+    enforceDecimationLimit || resolution === 'fast128' ? 'fast128' : resolution;
+
+  if (effectiveResolution === 'fast128') {
     meshGeometry = buildDecimatedDemGeometry(data, 128);
-  } else if (resolution === 'native512') {
+  } else if (effectiveResolution === 'native512') {
     meshGeometry = buildNativeDemGeometry(data);
   } else {
     meshGeometry = buildBalancedDemGeometry(data);
   }
 
   const skirtBaseMslM = computeDynamicSkirtBaseMslM(data.minElevationM);
-  const skirtGeometry = buildPerimeterSkirtGeometry(data, resolution, skirtBaseMslM);
+  const skirtGeometry = buildPerimeterSkirtGeometry(data, effectiveResolution, skirtBaseMslM);
   const vertexCount = meshGeometry.getAttribute('position').count;
   const triangleCount = meshGeometry.getIndex() ? meshGeometry.getIndex()!.count / 3 : 0;
 
   return {
     meshGeometry,
     skirtGeometry,
-    resolution,
+    resolution: effectiveResolution,
     vertexCount,
     triangleCount,
     minElevationM: data.minElevationM,

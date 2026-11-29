@@ -373,15 +373,26 @@ pub fn handle_tile_request(tiles_root: &Path, request: &Request<Vec<u8>>) -> Res
             buf
         };
 
+        let actual_content_len = if is_head {
+            chunk_len as usize
+        } else {
+            body.len()
+        };
+        let actual_end = if !is_head && !body.is_empty() {
+            start + (body.len() as u64) - 1
+        } else {
+            end
+        };
+
         return Response::builder()
             .status(StatusCode::PARTIAL_CONTENT)
             .header(header::CONTENT_TYPE, mime)
             .header(
                 header::CONTENT_RANGE,
-                format!("bytes {start}-{end}/{file_size}"),
+                format!("bytes {start}-{actual_end}/{file_size}"),
             )
             .header(header::ACCEPT_RANGES, "bytes")
-            .header(header::CONTENT_LENGTH, chunk_len.to_string())
+            .header(header::CONTENT_LENGTH, actual_content_len.to_string())
             .header(header::CACHE_CONTROL, "public, max-age=3600")
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
             .header(
@@ -413,11 +424,17 @@ pub fn handle_tile_request(tiles_root: &Path, request: &Request<Vec<u8>>) -> Res
         }
     };
 
+    let full_content_len = if is_head {
+        file_size
+    } else {
+        body.len() as u64
+    };
+
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, mime)
         .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::CONTENT_LENGTH, file_size.to_string())
+        .header(header::CONTENT_LENGTH, full_content_len.to_string())
         .header(header::CACHE_CONTROL, "public, max-age=3600")
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .header(
@@ -627,6 +644,13 @@ pub fn save_offline_xyz_tile_in_dir(
     if z > MAX_XYZ_ZOOM {
         return Err(format!("Zoom level {z} exceeds maximum allowed zoom {MAX_XYZ_ZOOM}"));
     }
+    let max_coord = 1u32 << z;
+    if x >= max_coord || y >= max_coord {
+        return Err(format!(
+            "Tile coordinate ({x}, {y}) out of range for zoom {z} (max {})",
+            max_coord - 1
+        ));
+    }
     if bytes.len() > MAX_XYZ_TILE_BYTES {
         return Err(format!(
             "Payload size {} bytes exceeds maximum {} bytes",
@@ -650,22 +674,23 @@ pub fn save_offline_xyz_tile_in_dir(
     let target_dir = offline_sat_dir.join(z.to_string()).join(x.to_string());
     fs::create_dir_all(&target_dir)
         .map_err(|e| format!("Failed to create tile directory {}: {e}", target_dir.display()))?;
+    let canonical_target = fs::canonicalize(&target_dir)
+        .map_err(|e| format!("Failed to canonicalize target tile directory: {e}"))?;
+    if !canonical_target.starts_with(&canonical_root) {
+        return Err("Refusing to write offline tile outside canonical tiles_root".to_string());
+    }
 
-    let target_file = target_dir.join(format!("{y}.{normalized_ext}"));
+    let final_path = canonical_target.join(format!("{y}.{normalized_ext}"));
 
-    if let Ok(sym_meta) = fs::symlink_metadata(&target_file) {
+    if let Ok(sym_meta) = fs::symlink_metadata(&final_path) {
         if sym_meta.file_type().is_symlink() {
-            let resolved = fs::canonicalize(&target_file)
-                .map_err(|_| "Refusing to overwrite broken symlink".to_string())?;
-            if !resolved.starts_with(&canonical_root) {
-                return Err("Refusing to overwrite symlink outside tiles_root".to_string());
-            }
+            return Err("Refusing to overwrite symlink tile target".to_string());
         }
     }
 
     let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_name = format!(".tmp.{}.{}.{y}.part", std::process::id(), seq);
-    let tmp_path = target_dir.join(tmp_name);
+    let tmp_path = canonical_target.join(tmp_name);
 
     {
         let mut tmp_file = File::create(&tmp_path)
@@ -675,7 +700,7 @@ pub fn save_offline_xyz_tile_in_dir(
             return Err(format!("Failed to write tile file: {e}"));
         }
     }
-    if let Err(e) = fs::rename(&tmp_path, &target_file) {
+    if let Err(e) = fs::rename(&tmp_path, &final_path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(format!("Failed to finalize atomic tile write: {e}"));
     }
@@ -1067,5 +1092,44 @@ mod tests {
         // 8. Re-request returns 404
         let resp_after_clear = handle_tile_request(&root.path, &req);
         assert_eq!(resp_after_clear.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn offline_xyz_tile_rejects_out_of_range_coords_and_symlink_escape() {
+        let root = TempDirGuard::new("xyz_security");
+        let outside = TempDirGuard::new("xyz_outside");
+        let sample_jpg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 16];
+
+        // Out-of-range (x, y) for zoom level z=2 (valid coords are 0..=3)
+        assert!(save_offline_xyz_tile_in_dir(&root.path, 2, 4, 0, "jpg", &sample_jpg).is_err());
+        assert!(save_offline_xyz_tile_in_dir(&root.path, 2, 0, 4, "jpg", &sample_jpg).is_err());
+        assert!(save_offline_xyz_tile_in_dir(&root.path, 0, 1, 0, "jpg", &sample_jpg).is_err());
+        assert!(save_offline_xyz_tile_in_dir(&root.path, 2, 3, 3, "jpg", &sample_jpg).is_ok());
+
+        #[cfg(unix)]
+        {
+            // Directory symlink escape under offline_sat/3 -> outside
+            let sat_dir = root.path.join("offline_sat");
+            fs::create_dir_all(&sat_dir).unwrap();
+            let dir_link = sat_dir.join("3");
+            std::os::unix::fs::symlink(&outside.path, &dir_link).unwrap();
+            assert!(
+                save_offline_xyz_tile_in_dir(&root.path, 3, 1, 1, "jpg", &sample_jpg).is_err(),
+                "Must reject directory symlink escaping tiles_root"
+            );
+
+            // Direct file symlink at final_path
+            let file_dir = sat_dir.join("4").join("1");
+            fs::create_dir_all(&file_dir).unwrap();
+            let outside_secret = outside.path.join("secret.jpg");
+            fs::write(&outside_secret, b"SECRET").unwrap();
+            let file_link = file_dir.join("2.jpg");
+            std::os::unix::fs::symlink(&outside_secret, &file_link).unwrap();
+            assert!(
+                save_offline_xyz_tile_in_dir(&root.path, 4, 1, 2, "jpg", &sample_jpg).is_err(),
+                "Must reject existing symlink at final_path"
+            );
+            assert_eq!(fs::read(&outside_secret).unwrap(), b"SECRET");
+        }
     }
 }

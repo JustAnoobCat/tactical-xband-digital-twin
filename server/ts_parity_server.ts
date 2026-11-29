@@ -79,9 +79,8 @@ function readJsonBody(
       bytesReceived += chunk.length;
       if (bytesReceived > maxBytes) {
         exceeded = true;
-        req.pause();
-        req.on('data', () => {});
         resolve({ ok: false, status: 413, error: 'Payload Too Large: maximum body size is 1 MB' });
+        req.pause();
         return;
       }
       raw += chunk.toString('utf8');
@@ -353,8 +352,13 @@ export function createTsParityServer(options?: TsParityServerOptions): TsParityS
       }
 
       if (action === 'load_preset') {
-        const preset = parsedBody.body.preset === 'ACN_ONLY' ? 'ACN_ONLY' : '16_NODES';
-        simWorker.handleCommand({ type: 'LOAD_PRESET', preset });
+        const rawPreset = parsedBody.body.preset;
+        if (rawPreset !== 'ACN_ONLY' && rawPreset !== '16_NODES') {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'preset must be one of: ACN_ONLY, 16_NODES' }));
+          return;
+        }
+        simWorker.handleCommand({ type: 'LOAD_PRESET', preset: rawPreset });
       } else {
         simWorker.handleCommand({ type: 'SIM_CONTROL', action: action as any });
       }

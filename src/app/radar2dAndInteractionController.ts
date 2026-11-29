@@ -529,7 +529,7 @@ export function initRadar2dAndInteractionController(ctx: AppContext) {
         node.link_outage || node.state_name === 'OUTAGE' || node.state_name === 'HARD_SHADOW_CUTOFF'
       );
       const isPreOcclusion = Boolean(
-        node.registration_state === 'PRE_OCCLUSION_FLUSH' || alloc?.is_pre_occlusion_flush
+        node.state_name === 'PRE_OCCLUSION_FLUSH' || alloc?.is_pre_occlusion_flush
       );
       const isRelayed = isRelayActive && Boolean(node.is_relayed) && Boolean(relayPt);
 
