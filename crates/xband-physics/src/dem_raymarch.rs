@@ -380,7 +380,6 @@ pub fn compute_deygout_multiedge_profile(
     let mut nu_m = f64::NEG_INFINITY;
     let mut m: Option<usize> = None;
     let mut d_m = 0.0;
-    let mut h_eff_m = h0;
 
     for i in 1..(n - 1) {
         let di = distances_m[i] - d0;
@@ -397,7 +396,6 @@ pub fn compute_deygout_multiedge_profile(
             nu_m = nu;
             m = Some(i);
             d_m = di;
-            h_eff_m = h_eff;
         }
     }
 

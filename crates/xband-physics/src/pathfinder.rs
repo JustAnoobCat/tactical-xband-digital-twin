@@ -193,6 +193,8 @@ fn evaluate_segment_cost<F: Fn(f64, f64) -> f64>(
     // Sub-step at <= 25 m so thin cliff ridges cannot be vaulted over
     let num_substeps = ((dist / 25.0).ceil() as usize).max(1);
     let step_dist = dist / (num_substeps as f64);
+    let nx = -dy / dist;
+    let ny = dx / dist;
 
     let mut prev_z = z0;
     let mut total_eta = 0.0_f64;
@@ -206,9 +208,21 @@ fn evaluate_segment_cost<F: Fn(f64, f64) -> f64>(
             return None;
         }
         let dz = sz - prev_z;
-        let slope_deg = dz.abs().atan2(step_dist).to_degrees();
+        let along_grade = dz.abs() / step_dist;
+        let slope_deg = along_grade.atan().to_degrees();
         if slope_deg > max_slope_deg {
             return None;
+        }
+        if is_vehicle {
+            let zp = sample_elev(sx + nx, sy + ny);
+            let zm = sample_elev(sx - nx, sy - ny);
+            if zp.is_finite() && zm.is_finite() {
+                let cross_grade = (zp - zm).abs() * 0.5;
+                let total_tilt_deg = along_grade.hypot(cross_grade).atan().to_degrees();
+                if total_tilt_deg > max_slope_deg {
+                    return None;
+                }
+            }
         }
         let speed = tobler_speed_ms(dz / step_dist, is_vehicle);
         total_eta += step_dist / speed;

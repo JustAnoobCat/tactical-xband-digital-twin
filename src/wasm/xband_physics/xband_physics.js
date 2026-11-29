@@ -1,18 +1,6 @@
 /* @ts-self-types="./xband_physics.d.ts" */
 
 /**
- * Computes polar viewshed SINR grid + per-bearing horizon elevation angles.
- *
- * `params` packs 31 scalars in fixed order:
- * `[0] r_min_m, [1] r_step_m, [2..5] acn_x, acn_y, acn_z, [5..8] heading, pitch, bank,`
- * `[8] carrier_freq_hz, [9] speed_of_light, [10] bandwidth_hz, [11] acn_gain_dbi,`
- * `[12] acn_nf_db, [13] soldier_tx_dbm, [14] soldier_gain_dbi, [15] cable_loss_db,`
- * `[16] impl_margin_db, [17] k_b, [18] hpbw_az, [19] hpbw_el, [20] downtilt,`
- * `[21] r_eff_m, [22] temp_k, [23] rain_mmh, [24] rain_cell_km, [25] freezing_iso_m,`
- * `[26] jammer_enabled (0/1), [27..31] jammer_sector_0..3` (length 31).
- *
- * Returns `Vec<f32>` of length `num_bearings * num_ranges + num_bearings`:
- * first `num_bearings * num_ranges` entries = `sinr_db`, trailing `num_bearings` = `horizon_elev_deg`.
  * @param {Float32Array | number[]} dem
  * @param {number} cols
  * @param {number} rows
@@ -52,10 +40,6 @@ export function wasm_compute_polar_viewshed(dem, cols, rows, min_x, max_x, min_y
 }
 
 /**
- * Computes an incremental slice `[start_bearing, start_bearing + bearing_count)` (mod `num_bearings`)
- * of the polar viewshed SINR grid + horizon elevation angles.
- *
- * Returns `Vec<f32>` of length `bearing_count * num_ranges + bearing_count`.
  * @param {Float32Array | number[]} dem
  * @param {number} cols
  * @param {number} rows
@@ -96,6 +80,45 @@ export function wasm_compute_polar_viewshed_slice(dem, cols, rows, min_x, max_x,
     var v13 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
     return v13;
+}
+
+/**
+ * Computes a polar viewshed slice against the pinned DEM.
+ *
+ * `params`: `[num_bearings, num_ranges, ...31 standard viewshed scalars]` (length >= 33)
+ * or `[num_bearings, num_ranges, ...27 scalars]` when `sector_jammers` supplies the 4 sector powers.
+ * Writes `bearing_count * num_ranges` floats into `out_sinr_db` and `bearing_count` floats
+ * into `out_horizon_elev_deg`. Returns `bearing_count` written (`0` if unpinned/invalid).
+ * @param {Float64Array | number[]} params
+ * @param {Float64Array | number[]} sector_jammers
+ * @param {number} start_bearing
+ * @param {number} bearing_count
+ * @param {Float32Array} out_sinr_db
+ * @param {Float32Array} out_horizon_elev_deg
+ * @returns {number}
+ */
+export function wasm_compute_polar_viewshed_slice_pinned(params, sector_jammers, start_bearing, bearing_count, out_sinr_db, out_horizon_elev_deg) {
+    const val5 = +start_bearing;
+    const val6 = +bearing_count;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+    try {
+        ptr0 = passArrayF64ToWasm0(params, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF64ToWasm0(sector_jammers, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArrayF32ToWasm0(out_sinr_db, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passArrayF32ToWasm0(out_horizon_elev_deg, wasm.__wbindgen_malloc);
+        len3 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 4, 4); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 8, 8); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 8, 8); }
+        throw e;
+    }
+    const ret = wasm.wasm_compute_polar_viewshed_slice_pinned(ptr0, len0, ptr1, len1, val5, val6, ptr2, len2, out_sinr_db, ptr3, len3, out_horizon_elev_deg);
+    return ret >>> 0;
 }
 
 /**
@@ -142,6 +165,78 @@ export function wasm_evaluate_batch_rays(dem, cols, rows, min_x, max_x, min_y, m
 }
 
 /**
+ * Evaluates a batch of RF terrain rays against the pinned DEM.
+ *
+ * `params`: `[wavelength_m, r_eff_m, step_interval_m, pert_std_m]` (length >= 3).
+ * Writes 4 `f64` values per ray into `out_results` and returns the number of evaluated rays.
+ * @param {Float64Array | number[]} ray_endpoints
+ * @param {Float64Array | number[]} params
+ * @param {Float64Array} out_results
+ * @returns {number}
+ */
+export function wasm_evaluate_batch_rays_pinned(ray_endpoints, params, out_results) {
+    let ptr0, len0, ptr1, len1, ptr2, len2;
+    try {
+        ptr0 = passArrayF64ToWasm0(ray_endpoints, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF64ToWasm0(params, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArrayF64ToWasm0(out_results, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 8, 8); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 8, 8); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 8, 8); }
+        throw e;
+    }
+    const ret = wasm.wasm_evaluate_batch_rays_pinned(ptr0, len0, ptr1, len1, ptr2, len2, out_results);
+    return ret >>> 0;
+}
+
+/**
+ * Runs the 8-connected Tobler A* walkable terrain pathfinder against the pinned DEM.
+ *
+ * `obstacles_flat`: stride-4 `[min_x, max_x, min_y, max_y, ...]`.
+ * `out_waypoints_xyz`: pre-allocated output slice (stride-3 `[x, y, elev_m, ...]`).
+ * `out_meta`: `[path_found (1.0/0.0), total_eta_s, total_dist_m, expansions]` (length >= 4).
+ * Returns the number of waypoints written (`0` if unpinned or no walkable path exists).
+ * @param {number} start_x
+ * @param {number} start_y
+ * @param {number} goal_x
+ * @param {number} goal_y
+ * @param {number} max_slope_deg
+ * @param {boolean} is_vehicle
+ * @param {Float64Array | number[]} obstacles_flat
+ * @param {Float64Array} out_waypoints_xyz
+ * @param {Float64Array} out_meta
+ * @returns {number}
+ */
+export function wasm_find_walkable_path_astar_pinned(start_x, start_y, goal_x, goal_y, max_slope_deg, is_vehicle, obstacles_flat, out_waypoints_xyz, out_meta) {
+    const val4 = +start_x;
+    const val5 = +start_y;
+    const val6 = +goal_x;
+    const val7 = +goal_y;
+    const val8 = +max_slope_deg;
+    const val9 = +is_vehicle;
+    let ptr0, len0, ptr1, len1, ptr2, len2;
+    try {
+        ptr0 = passArrayF64ToWasm0(obstacles_flat, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF64ToWasm0(out_waypoints_xyz, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArrayF64ToWasm0(out_meta, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 8, 8); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 8, 8); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 8, 8); }
+        throw e;
+    }
+    const ret = wasm.wasm_find_walkable_path_astar_pinned(val4, val5, val6, val7, val8, val9, ptr0, len0, ptr1, len1, out_waypoints_xyz, ptr2, len2, out_meta);
+    return ret >>> 0;
+}
+
+/**
  * @param {Float32Array | number[]} dem
  * @param {number} dem_cols
  * @param {number} dem_rows
@@ -171,6 +266,36 @@ export function wasm_generate_hillshade_rgba(dem, dem_cols, dem_rows, out_size, 
 }
 
 /**
+ * Rasterizes a square `out_size x out_size` RGBA hillshade directly from the pinned DEM.
+ * Returns the number of RGBA bytes written (`out_size * out_size * 4`, or `0` if unpinned).
+ * @param {number} out_size
+ * @param {number} sun_azimuth_deg
+ * @param {number} sun_altitude_deg
+ * @param {number} z_factor
+ * @param {Uint8Array} out_rgba
+ * @returns {number}
+ */
+export function wasm_generate_hillshade_rgba_pinned(out_size, sun_azimuth_deg, sun_altitude_deg, z_factor, out_rgba) {
+    const val2 = +out_size;
+    const val3 = +sun_azimuth_deg;
+    const val4 = +sun_altitude_deg;
+    const val5 = +z_factor;
+    var ptr0 = passArray8ToWasm0(out_rgba, wasm.__wbindgen_malloc);
+    var len0 = WASM_VECTOR_LEN;
+    const ret = wasm.wasm_generate_hillshade_rgba_pinned(val2, val3, val4, val5, ptr0, len0, out_rgba);
+    return ret >>> 0;
+}
+
+/**
+ * Returns `true` if a DEM raster is currently pinned in WASM linear memory.
+ * @returns {boolean}
+ */
+export function wasm_is_dem_pinned() {
+    const ret = wasm.wasm_is_dem_pinned();
+    return ret !== 0;
+}
+
+/**
  * @param {number} v
  * @returns {number}
  */
@@ -178,9 +303,43 @@ export function wasm_knife_edge_loss_db(v) {
     const ret = wasm.wasm_knife_edge_loss_db(v);
     return ret;
 }
+
+/**
+ * Pins a DEM elevation raster into Rust/WASM linear memory and returns a monotonic revision ID.
+ * @param {Float32Array | number[]} dem
+ * @param {number} cols
+ * @param {number} rows
+ * @param {number} min_x
+ * @param {number} max_x
+ * @param {number} min_y
+ * @param {number} max_y
+ * @returns {number}
+ */
+export function wasm_pin_dem(dem, cols, rows, min_x, max_x, min_y, max_y) {
+    const val2 = +cols;
+    const val3 = +rows;
+    const val4 = +min_x;
+    const val5 = +max_x;
+    const val6 = +min_y;
+    const val7 = +max_y;
+    const ptr0 = passArrayF32ToWasm0(dem, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.wasm_pin_dem(ptr0, len0, val2, val3, val4, val5, val6, val7);
+    return ret >>> 0;
+}
+
+/**
+ * Unpins and frees the DEM raster stored in WASM linear memory.
+ */
+export function wasm_unpin_dem() {
+    wasm.wasm_unpin_dem();
+}
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,
+        __wbg___wbindgen_copy_to_typed_array_680b191e71920dc1: function(arg0, arg1, arg2) {
+            new Uint8Array(arg2.buffer, arg2.byteOffset, arg2.byteLength).set(getArrayU8FromWasm0(arg0, arg1));
+        },
         __wbindgen_init_externref_table: function() {
             const table = wasm.__wbindgen_externrefs;
             table.set(0, undefined);
@@ -233,6 +392,13 @@ function getUint8ArrayMemory0() {
         cachedUint8ArrayMemory0 = new Uint8Array(wasm.memory.buffer);
     }
     return cachedUint8ArrayMemory0;
+}
+
+function passArray8ToWasm0(arg, malloc) {
+    const ptr = malloc(arg.length * 1, 1) >>> 0;
+    getUint8ArrayMemory0().set(arg, ptr / 1);
+    WASM_VECTOR_LEN = arg.length;
+    return ptr;
 }
 
 function passArrayF32ToWasm0(arg, malloc) {
