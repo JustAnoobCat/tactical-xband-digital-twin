@@ -91,6 +91,7 @@ export interface NetworkPerformanceSample {
 export interface NetworkAggregateSample {
   readonly simulationTimeS: number;
   readonly averageSnrDb: number | null;
+  readonly averageSinrDb: number | null;
   readonly minimumSnrDb: number | null;
   readonly totalRateMbps: number;
   readonly totalTransferredMb: number;
@@ -107,9 +108,13 @@ export function isValidLink(node: NetworkNodeTelemetry): boolean {
 export function aggregateNetworkSample(sample: NetworkPerformanceSample): NetworkAggregateSample {
   const valid = sample.nodes.filter(node => node.linkValid && finite(node.snrDb));
   const snrs = valid.map(node => node.snrDb as number);
+  const sinrs = valid
+    .map(node => (finite(node.sinrDb) ? node.sinrDb : node.snrDb))
+    .filter((v): v is number => finite(v));
   return {
     simulationTimeS: sample.simulationTimeS,
     averageSnrDb: snrs.length ? snrs.reduce((sum, value) => sum + value, 0) / snrs.length : null,
+    averageSinrDb: sinrs.length ? sinrs.reduce((sum, value) => sum + value, 0) / sinrs.length : null,
     minimumSnrDb: snrs.length ? Math.min(...snrs) : null,
     totalRateMbps: sample.nodes.reduce((sum, node) => sum + Math.max(0, node.rateMbps), 0),
     totalTransferredMb: sample.nodes.reduce((sum, node) => sum + Math.max(0, node.transferredMb), 0),
@@ -314,7 +319,7 @@ export class NetworkPerformanceHistory {
           rateMbps: agg.totalRateMbps,
           transferredMb: agg.totalTransferredMb,
           snrDb: agg.averageSnrDb,
-          sinrDb: agg.averageSnrDb,
+          sinrDb: agg.averageSinrDb,
           linkValid: agg.validLinkCount > 0,
           connectedCount: agg.validLinkCount,
           totalNodes: sample.nodes.length,

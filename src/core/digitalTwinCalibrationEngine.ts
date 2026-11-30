@@ -11,8 +11,18 @@
 import { computeFsplDb, computeKnifeEdgeDiffractionLossDb } from './rfPropagationMath';
 import { EnvironmentConfig } from './config';
 import { LinkBudgetEngine, MODCOD_TABLE } from './linkBudget';
-import { computeAirframeShadowLossDb } from './antennaArray';
+import { computeAirframeShadowLossDb, worldLosToBodyFrame } from './antennaArray';
 import { computeTwoRayGroundReflectionDb, THEATER_BIOMES, type BiomeId } from './biomePhysics';
+
+function computeSignedCalibrationShadowLossDb(bankDeg: number): number {
+  const losUp = -Math.tan((15.0 * Math.PI) / 180.0);
+  const body = worldLosToBodyFrame(1.0, 0.0, losUp, {
+    headingDeg: 0.0,
+    pitchDeg: 0.0,
+    rollDeg: bankDeg,
+  });
+  return computeAirframeShadowLossDb(body.bodyAzimuthDeg, body.bodyElevationDeg);
+}
 
 // ============================================================================
 // Types & Contracts
@@ -23,6 +33,7 @@ export interface FlightTestTraceSample {
   readonly slantRangeM: number;
   readonly txAltM: number;
   readonly rxAltM: number;
+  readonly groundElevM?: number;
   readonly measuredSnrDb: number;
   readonly measuredGoodputMbps?: number;
   readonly diffractionNu?: number;
@@ -378,7 +389,7 @@ export function getReferenceFlightTestTrace(presetId: 'kargil_alpine_ridge' | 'a
       const fsplDb = computeFsplDb(slantRangeM, 8e9);
       const diffLossDb = computeKnifeEdgeDiffractionLossDb(diffractionNu) * injectedDiffractionScale;
       const gasLossDb = LinkBudgetEngine.computeGaseousAttenuationDb(slantRangeM, rxAltM, txAltM, 8e9);
-      const shadowLossDb = computeAirframeShadowLossDb(90.0, -15.0 + Math.abs(bankDeg));
+      const shadowLossDb = computeSignedCalibrationShadowLossDb(bankDeg);
 
       // True received SNR with injected hardware cable bias and sensor noise (+-0.6 dB)
       const sensorNoise = (prng() - 0.5) * 1.2;
@@ -541,16 +552,20 @@ export function evaluateTwinCalibrationTrace(
           ) * params.rainAttenScale
         : 0.0;
 
-    const shadowLossDb = s.bankDeg !== undefined ? computeAirframeShadowLossDb(90.0, -15.0 + Math.abs(s.bankDeg)) : 0.0;
+    const shadowLossDb = s.bankDeg !== undefined ? computeSignedCalibrationShadowLossDb(s.bankDeg) : 0.0;
 
     let twoRayNetGainDb = 0.0;
     if (s.biomeId === 'maritime_littoral' || s.biomeId === 'arid_desert' || s.biomeId === 'open_plains') {
       const dz = Math.abs(s.txAltM - s.rxAltM);
       const horizM = Math.sqrt(Math.max(100.0, s.slantRangeM * s.slantRangeM - dz * dz));
       const isMaritime = s.biomeId === 'maritime_littoral';
+      const groundDatumM =
+        s.groundElevM !== undefined && Number.isFinite(s.groundElevM)
+          ? s.groundElevM
+          : (THEATER_BIOMES[s.biomeId]?.baseElevationM ?? 0.0);
       const trRes = computeTwoRayGroundReflectionDb({
-        txAltAglM: Math.max(10.0, s.txAltM),
-        rxAltAglM: Math.max(2.0, s.rxAltM),
+        txAltAglM: Math.max(2.0, s.txAltM - groundDatumM),
+        rxAltAglM: Math.max(2.0, s.rxAltM - groundDatumM),
         horizontalDistM: horizM,
         freqHz: params.carrierFreqHz,
         relativePermittivity: isMaritime ? 70.0 : (s.biomeId === 'arid_desert' ? 4.0 : 15.0),
@@ -923,7 +938,7 @@ export function solveTwoParameterOlsCalibration(
         defaultParams.carrierFreqHz
       );
       const shadowLossDb =
-        s.bankDeg !== undefined ? computeAirframeShadowLossDb(90.0, -15.0 + Math.abs(s.bankDeg)) : 0.0;
+        s.bankDeg !== undefined ? computeSignedCalibrationShadowLossDb(s.bankDeg) : 0.0;
 
       ySim =
         defaultParams.txEirpDbm +

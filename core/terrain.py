@@ -243,19 +243,17 @@ class TerrainEngine:
         # 1. Evaluate elevation according to active mode over [-300000, +300000] domain
         if self.terrain_mode == "real" and self._real_interpolator is not None:
             if x_arr.ndim == 0:
-                base_elev = float(self._real_interpolator((float(y_arr), float(x_arr))))
-            else:
-                pts = np.column_stack((y_arr.ravel(), x_arr.ravel()))
-                base_elev = self._real_interpolator(pts).reshape(x_arr.shape)
-        else:
-            # Synthetic procedural mode
-            if x_arr.ndim == 0:
-                base_elev = float(self._synth_interpolator((float(y_arr), float(x_arr))))
-            else:
-                pts = np.column_stack((y_arr.ravel(), x_arr.ravel()))
-                base_elev = self._synth_interpolator(pts).reshape(x_arr.shape)
+                return float(self._real_interpolator((float(y_arr), float(x_arr))))
+            pts = np.column_stack((y_arr.ravel(), x_arr.ravel()))
+            return self._real_interpolator(pts).reshape(x_arr.shape)
 
-        # 2. Superimpose the deterministic Kargil barrier ridge at x=5000m, y=270m
+        # Synthetic procedural mode: fBm + deterministic Kargil barrier ridge
+        if x_arr.ndim == 0:
+            base_elev = float(self._synth_interpolator((float(y_arr), float(x_arr))))
+        else:
+            pts = np.column_stack((y_arr.ravel(), x_arr.ravel()))
+            base_elev = self._synth_interpolator(pts).reshape(x_arr.shape)
+
         x_arg = np.clip(-((x_arr - 5000.0) / 450.0) ** 2, -100.0, 0.0)
         y_arg = np.clip((np.abs(y_arr - 270.0) - 90.0) / 12.0, -50.0, 50.0)
         ridge_kargil = 1150.0 * np.exp(x_arg) * (1.0 / (1.0 + np.exp(y_arg)))
@@ -378,16 +376,40 @@ class TerrainEngine:
             diffraction_loss_db = 0.0
             is_los_bool = True
         elif min_clearance_ratio > 0.0:
-            diffraction_loss_db = 6.0 * (1.0 - (min_clearance_ratio / 0.6))
+            j0_db = 6.9 + 20.0 * math.log10(math.sqrt(1.01) - 0.1)
+            diffraction_loss_db = j0_db * (1.0 - (min_clearance_ratio / 0.6))
             is_los_bool = True
         else:
             is_los_bool = False
             nu = -min_clearance_m * math.sqrt(
-                (2.0 / wavelength) * (1.0 / crit_d1 + 1.0 / crit_d2)
+                (2.0 / wavelength) * (1.0 / max(crit_d1, 1e-6) + 1.0 / max(crit_d2, 1e-6))
             )
-            arg = math.sqrt((nu - 0.1) ** 2 + 1.0) + (nu - 0.1)
-            knife_edge_loss = 6.9 + 20.0 * math.log10(max(arg, 1e-9))
-            fock_penalty_db = 12.0
-            diffraction_loss_db = knife_edge_loss + fock_penalty_db
+            if nu <= -0.78:
+                knife_edge_loss = 0.0
+            else:
+                arg = math.sqrt((nu - 0.1) ** 2 + 1.0) + (nu - 0.1)
+                knife_edge_loss = max(0.0, 6.9 + 20.0 * math.log10(max(arg, 1e-9)))
+            # Rounded-crest curvature loss T(m, n) when local curvature around critical peak is finite
+            curv_loss_db = 0.0
+            if 0 < crit_idx < len(steps) - 1:
+                step_s = float(step_interval_m)
+                z_prev = float(h_terrain_eff[crit_idx - 1])
+                z_peak = float(h_terrain_eff[crit_idx])
+                z_next = float(h_terrain_eff[crit_idx + 1])
+                z_prime = (z_next - z_prev) / (2.0 * step_s)
+                z_double_prime = (z_prev - 2.0 * z_peak + z_next) / (step_s * step_s)
+                if z_double_prime < 0.0 and crit_d1 > 0.0 and crit_d2 > 0.0:
+                    denom_curv = max(-z_double_prime, 5e-4)
+                    r_crest = max(0.5, min(2000.0, ((1.0 + z_prime * z_prime) ** 1.5) / denom_curv))
+                    h_obs = max(0.0, -min_clearance_m)
+                    m_val = (r_crest ** (2.0 / 3.0)) * ((crit_d1 + crit_d2) / (crit_d1 * crit_d2)) * ((wavelength / math.pi) ** (1.0 / 3.0))
+                    n_val = h_obs * (r_crest ** (-1.0 / 3.0)) * ((math.pi / wavelength) ** (2.0 / 3.0))
+                    mn_val = m_val * n_val
+                    if mn_val <= 4.0:
+                        t_val = 7.2 * math.sqrt(m_val) - (2.0 - 12.5 * n_val) * m_val + 3.6 * (m_val ** 1.5) - 0.8 * m_val * m_val
+                    else:
+                        t_val = -6.0 - 20.0 * math.log10(max(mn_val, 1e-9)) + 7.2 * math.sqrt(m_val) - (2.0 - 17.0 * n_val) * m_val + 3.6 * (m_val ** 1.5) - 0.8 * m_val * m_val
+                    curv_loss_db = max(0.0, min(20.0, t_val))
+            diffraction_loss_db = knife_edge_loss + curv_loss_db
 
         return (min_clearance_m, fresnel_radius_m, diffraction_loss_db, is_los_bool)

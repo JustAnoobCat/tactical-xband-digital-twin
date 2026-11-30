@@ -510,6 +510,8 @@ export class TacticalEntityManager {
   private relayHopSharedMat!: THREE.LineBasicMaterial;
   private readonly prevLinkEndpoints: Map<number, Float32Array> = new Map();
   private prevJammerEndpoints: Float32Array | null = null;
+  private lastPulseSimTimeS: number = 0;
+  private lastPulseWallMs: number = 0;
 
   constructor() {
     this.rootGroup = new THREE.Group();
@@ -1464,7 +1466,11 @@ export class TacticalEntityManager {
       const rotZ = this.lastValidHeadingRad - Math.PI / 2;
       const pitchDeg = Number.isFinite(acn.pitch_deg) ? acn.pitch_deg : 0.0;
       const pitchRad = (pitchDeg * Math.PI) / 180.0;
-      this.acnGroup.rotation.set(pitchRad, 0, rotZ, 'ZYX');
+      const rawBankDeg = Number.isFinite(acn.bank_deg)
+        ? acn.bank_deg
+        : (Number.isFinite(frame.acn_bank_deg) ? frame.acn_bank_deg : 0.0);
+      const bankRad = (rawBankDeg * Math.PI) / 180.0;
+      this.acnGroup.rotation.set(pitchRad, bankRad, rotZ, 'ZYX');
 
       // Update Trajectory Buffer in-place (supports 3D flight path ribbon with 2D fallback)
       const fp = acn.flight_path_3d ?? acn.flight_path;
@@ -1600,17 +1606,25 @@ export class TacticalEntityManager {
     // 4. Update Verified Bulk Transfer Packet Animation
     this.updateBulkTransferAnimation(frame);
 
-    // Update Sector Group: Position at ACN and rotate by heading (yaw) and bank (roll)
+    // Update Sector Group: Position at ACN and rotate by heading (yaw), bank (roll), and pitch
     this.acnSectorGroup.position.copy(acnPos);
     const headingDeg = Number.isFinite(frame.acn_heading_deg)
       ? frame.acn_heading_deg
-      : (acn && Number.isFinite(acn.heading_rad)
-          ? ((Math.PI / 2 - acn.heading_rad) * 180.0) / Math.PI
-          : ((Math.PI / 2 - this.lastValidHeadingRad) * 180.0) / Math.PI);
-    const bankDeg = Number.isFinite(frame.acn_bank_deg) ? frame.acn_bank_deg : 0.0;
+      : (acn && Number.isFinite(acn.heading_deg)
+          ? acn.heading_deg
+          : (acn && Number.isFinite(acn.heading_rad)
+              ? ((Math.PI / 2 - acn.heading_rad) * 180.0) / Math.PI
+              : ((Math.PI / 2 - this.lastValidHeadingRad) * 180.0) / Math.PI));
+    const bankDeg = Number.isFinite(frame.acn_bank_deg)
+      ? frame.acn_bank_deg
+      : (acn && Number.isFinite(acn.bank_deg) ? acn.bank_deg : 0.0);
+    const sectorPitchDeg = Number.isFinite(frame.acn_pitch_deg)
+      ? frame.acn_pitch_deg
+      : (acn && Number.isFinite(acn.pitch_deg) ? acn.pitch_deg : 0.0);
     const bankRad = (bankDeg * Math.PI) / 180.0;
+    const sectorPitchRad = (sectorPitchDeg * Math.PI) / 180.0;
     const yawRotZ = -(headingDeg * Math.PI) / 180.0;
-    this.acnSectorGroup.rotation.set(0, bankRad, yawRotZ, 'ZYX');
+    this.acnSectorGroup.rotation.set(sectorPitchRad, bankRad, yawRotZ, 'ZYX');
 
     // 5. Update 3D [MCP-OPT] Relay Mast & 2-Hop Mesh Links
     const advisor = frame.relay_advisor;
@@ -1683,7 +1697,23 @@ export class TacticalEntityManager {
    * Colors: Electric Cyan (#00e5ff) for direct, Tactical Emerald (#00e676) for 2-hop, Violet Plasma (#b388ff) for PRE_OCCLUSION_FLUSH.
    */
   private update3dPacketPulses(frame: any): void {
-    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const isPaused = Boolean(frame.paused);
+    const simTimeS = Number.isFinite(frame.simulation_time_s)
+      ? Number(frame.simulation_time_s)
+      : (Number.isFinite(frame.timestamp) ? Number(frame.timestamp) : null);
+    if (!isPaused) {
+      if (simTimeS !== null) {
+        this.lastPulseSimTimeS = simTimeS;
+      } else {
+        const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        if (this.lastPulseWallMs > 0) {
+          this.lastPulseSimTimeS += Math.min(0.1, Math.max(0, (nowMs - this.lastPulseWallMs) * 0.001));
+        }
+        this.lastPulseWallMs = nowMs;
+      }
+    } else if (simTimeS !== null) {
+      this.lastPulseSimTimeS = simTimeS;
+    }
     const advisor = frame.relay_advisor;
     const isRelayActive = Boolean(frame.active_relay_enabled);
     const hasRelayPos = Boolean(advisor && Array.isArray(advisor.optimalPosEnu) && advisor.optimalPosEnu.length >= 3);
@@ -1714,7 +1744,7 @@ export class TacticalEntityManager {
       }
 
       pulseMesh.visible = true;
-      const t = (now * 0.0016 + node.node_id * 0.17) % 1.0;
+      const t = (((this.lastPulseSimTimeS * 1.6 + node.node_id * 0.17) % 1.0) + 1.0) % 1.0;
       const mat = pulseMesh.material as THREE.MeshBasicMaterial;
 
       const isPreOcclusion = (node.state_name === 'PRE_OCCLUSION_FLUSH' || (item?.status as string) === 'PRE_OCCLUSION_FLUSH');
@@ -1963,6 +1993,9 @@ export class TacticalEntityManager {
         item.selectionReticle.visible = item.nodeId === this.selectedNodeId && item.isMapped;
       }
     }
+
+    // Sync occluded contact visibility into instanced beacons without changing count
+    this.syncGroundNodesInstancedMesh(true);
 
     // 4. Prioritized Label Decluttering with 2D Screen-Space Collision Culling
     this.declutterLabels(camera, vW, vH);
@@ -2256,7 +2289,7 @@ export class TacticalEntityManager {
    * Synchronizes all active mapped non-MCP ground nodes into the single-draw-call InstancedMesh.
    * Zero per-frame heap allocations in steady state.
    */
-  public syncGroundNodesInstancedMesh(): void {
+  public syncGroundNodesInstancedMesh(respectLodOcclusion: boolean = false): void {
     if (!this.groundNodesInstancedMesh) return;
     let instIdx = 0;
     for (let i = 0; i < this.nodeItems.length && instIdx < MAX_ACTIVE_GROUND_NODES; i++) {
@@ -2266,7 +2299,11 @@ export class TacticalEntityManager {
       }
       this.instPosScratch.copy(item.group.position);
       this.instQuatScratch.copy(item.group.quaternion);
-      this.instScaleScratch.copy(item.visualGroup.scale);
+      if (respectLodOcclusion && this.isNodeContactOccluded(item.nodeId)) {
+        this.instScaleScratch.set(0, 0, 0);
+      } else {
+        this.instScaleScratch.copy(item.visualGroup.scale);
+      }
       this.instMatrixScratch.compose(this.instPosScratch, this.instQuatScratch, this.instScaleScratch);
       this.groundNodesInstancedMesh.setMatrixAt(instIdx, this.instMatrixScratch);
 
@@ -2309,7 +2346,11 @@ export class TacticalEntityManager {
     if (!hit || !hit.object) return null;
     if (hit.object === this.groundNodesInstancedMesh) {
       if (typeof hit.instanceId === 'number') {
-        return this.getNodeIdFromInstanceId(hit.instanceId);
+        const nodeId = this.getNodeIdFromInstanceId(hit.instanceId);
+        if (nodeId !== null && this.isNodeContactOccluded(nodeId)) {
+          return null;
+        }
+        return nodeId;
       }
       return null;
     }

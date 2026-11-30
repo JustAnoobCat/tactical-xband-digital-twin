@@ -43,6 +43,7 @@ import { computeGeodeticRulerMetrics } from '../../core/geodeticRulerEngine';
 import { evaluateCursorRfProbe } from '../../core/cursorProbeEngine';
 import { evaluateAoSwathAnalysis } from '../../core/aoSwathScannerEngine';
 import { evaluateBarrierLinkIntersections } from '../../core/cadObstacleSlicerEngine';
+import { headingRadToNavDeg } from '../../core/kinematicPathSmoother';
 import {
   computeTransectRfMetrics,
   OBSTACLE_PRESETS,
@@ -428,7 +429,10 @@ export function createTerrainToolboxController(deps: TerrainToolboxControllerDep
 
     if (transectResult && transectResult.samples && transectResult.samples.length >= 2) {
       const elevs = transectResult.samples.map((s: any) => s.terrainMslM);
-      const rf = computeTransectRfMetrics(elevs, transectResult.totalHorizontalM, txMastM, rxMastM);
+      const rf = computeTransectRfMetrics(elevs, transectResult.totalHorizontalM, txMastM, rxMastM, {
+        rfConfig: ctx.rfConfig,
+        envConfig: ctx.envConfig,
+      });
       setText('tb-transect-fresnel', `${rf.minF1ClearanceM.toFixed(1)} m (${Math.round(rf.minF1ClearancePct)}%)`);
       setText('tb-transect-diffraction', `${rf.p526DiffractionLossDb.toFixed(1)} dB`);
       setText('tb-transect-snr', `${rf.estSnrDb.toFixed(1)} dB / ${rf.estModcod}`);
@@ -455,11 +459,13 @@ export function createTerrainToolboxController(deps: TerrainToolboxControllerDep
     const ctx = buildSimContext();
     const acnPos = ctx.acnPositionMslM || [0, 0, 5000];
     const liveTelemetry = deps.getTelemetry();
-    const acnHeading = Number.isFinite(liveTelemetry?.acn_heading_deg)
-      ? liveTelemetry.acn_heading_deg
-      : (Number.isFinite(liveTelemetry?.acn_telemetry?.heading_rad)
-          ? ((liveTelemetry.acn_telemetry.heading_rad * 180 / Math.PI) % 360 + 360) % 360
-          : 0);
+    const acnHeading = Number.isFinite(liveTelemetry?.acn_telemetry?.heading_deg)
+      ? liveTelemetry.acn_telemetry.heading_deg
+      : Number.isFinite(liveTelemetry?.acn_heading_deg)
+        ? liveTelemetry.acn_heading_deg
+        : (Number.isFinite(liveTelemetry?.acn_telemetry?.heading_rad)
+            ? headingRadToNavDeg(liveTelemetry.acn_telemetry.heading_rad)
+            : 0);
 
     const aglRaw = parseFloat(($('tb-probe-agl') as HTMLInputElement)?.value ?? '');
     const aglM = Number.isFinite(aglRaw) && aglRaw >= 0 ? Math.min(500, aglRaw) : 2;
@@ -498,7 +504,9 @@ export function createTerrainToolboxController(deps: TerrainToolboxControllerDep
         const e = sampleDemSafe(ctx.terrainEngine, x, y).elevationM;
         return Number.isFinite(e) ? e : 0;
       },
-      probePinnedP1
+      probePinnedP1,
+      ctx.rfConfig,
+      ctx.envConfig
     );
     probePinnedP1 = cursorProbeLive;
     renderToolboxDrawer();
@@ -514,11 +522,13 @@ export function createTerrainToolboxController(deps: TerrainToolboxControllerDep
 
     const acnPos = ctx.acnPositionMslM || [0, 0, 5000];
     const liveTelemetry = deps.getTelemetry();
-    const acnHeading = Number.isFinite(liveTelemetry?.acn_heading_deg)
-      ? liveTelemetry.acn_heading_deg
-      : (Number.isFinite(liveTelemetry?.acn_telemetry?.heading_rad)
-          ? ((liveTelemetry.acn_telemetry.heading_rad * 180 / Math.PI) % 360 + 360) % 360
-          : 0);
+    const acnHeading = Number.isFinite(liveTelemetry?.acn_telemetry?.heading_deg)
+      ? liveTelemetry.acn_telemetry.heading_deg
+      : Number.isFinite(liveTelemetry?.acn_heading_deg)
+        ? liveTelemetry.acn_heading_deg
+        : (Number.isFinite(liveTelemetry?.acn_telemetry?.heading_rad)
+            ? headingRadToNavDeg(liveTelemetry.acn_telemetry.heading_rad)
+            : 0);
 
     aoSwathReport = evaluateAoSwathAnalysis(
       minX, minY, maxX, maxY,

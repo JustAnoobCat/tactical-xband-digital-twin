@@ -341,12 +341,19 @@ export function summarizeProfileStatus(profile: LinkProfile | null, legacyObstru
     ? profile.obstacleIntervals[0].obstacleId
     : (legacyObstruction?.obstacleIntersections?.[0]?.obstacleId ?? null);
 
+  const criticalFresnelRadiusM = profile && Number.isFinite(profile.terrainCriticalFresnelRadiusM) && profile.terrainCriticalFresnelRadiusM > 0
+    ? profile.terrainCriticalFresnelRadiusM
+    : 0;
+  const grazingThresholdM = criticalFresnelRadiusM > 0
+    ? (profile?.fresnelFraction ?? 0.6) * criticalFresnelRadiusM
+    : 15;
+
   let terrainText: string;
   let terrainClass: string;
   if (!terrainIsLos) {
     terrainText = `TERRAIN OCCLUSION (${diffractionLossDb.toFixed(1)} dB OUTAGE)`;
     terrainClass = 'kpi-badge badge-crimson';
-  } else if (minClearanceM < 15) {
+  } else if (minClearanceM < grazingThresholdM) {
     terrainText = `GRAZING 0.6 F1 (${minClearanceM >= 0 ? '+' : ''}${minClearanceM.toFixed(0)}m)`;
     terrainClass = 'kpi-badge badge-amber';
   } else {

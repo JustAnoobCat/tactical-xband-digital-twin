@@ -439,14 +439,41 @@ export class ThreeVolumetricRfLayer {
         }
       }
 
-      // Weather cells from canonical TelemetryFrame.weather_cells
+      // Weather cells from canonical TelemetryFrame.weather_cells anchored to terrain datum
       this.scratchWeatherList.length = 0;
       if (Array.isArray(frame.weather_cells) && frame.weather_cells.length > 0) {
+        const boundsExt = frame.terrain_bounds as (typeof frame.terrain_bounds & {
+          minElevationM?: number;
+          min_elevation_m?: number;
+        }) | undefined;
+        let weatherBaseMslM = Number.isFinite(boundsExt?.minElevationM)
+          ? Number(boundsExt!.minElevationM)
+          : Number.isFinite(boundsExt?.min_elevation_m)
+            ? Number(boundsExt!.min_elevation_m)
+            : NaN;
+        if (!Number.isFinite(weatherBaseMslM) && Array.isArray(frame.nodes_telemetry)) {
+          let elevSum = 0;
+          let elevCount = 0;
+          for (const n of frame.nodes_telemetry) {
+            if (Number.isFinite(n?.terrain_elevation_msl_m)) {
+              elevSum += Number(n.terrain_elevation_msl_m);
+              elevCount++;
+            }
+          }
+          if (elevCount > 0) {
+            weatherBaseMslM = elevSum / elevCount;
+          }
+        }
+        const fallbackDatumM = Number.isFinite(weatherBaseMslM) ? weatherBaseMslM : 0;
+
         const cellCount = Math.min(frame.weather_cells.length, MAX_ACTIVE_GROUND_NODES);
         for (let i = 0; i < cellCount; i++) {
-          const wc = frame.weather_cells[i];
+          const wc = frame.weather_cells[i] as typeof frame.weather_cells[number] & { center_z_m?: number };
           if (!wc || !Number.isFinite(wc.center_x_m) || !Number.isFinite(wc.center_y_m)) continue;
-          const wRoot = simToThreeCoords(wc.center_x_m, wc.center_y_m, 0);
+          const baseZ = typeof wc.center_z_m === 'number' && Number.isFinite(wc.center_z_m)
+            ? wc.center_z_m
+            : fallbackDatumM;
+          const wRoot = simToThreeCoords(wc.center_x_m, wc.center_y_m, baseZ);
           this.scratchWeatherList.push({
             id: wc.id,
             centerWorld: [wRoot.x, wRoot.y, wRoot.z],

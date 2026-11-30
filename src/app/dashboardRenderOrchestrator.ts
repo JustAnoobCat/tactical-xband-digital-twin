@@ -27,6 +27,7 @@ import { classifyLinkCommunicationStatus } from '../core/linkStatusClassifier.ts
 import { escapeHtml } from '../ui/domSafety.ts';
 import { getStatusBadgeInfo } from '../ui/mapLinkStyles.ts';
 import { cartesianToGeodetic } from '../core/geodesy.ts';
+import { headingRadToNavDeg } from '../core/kinematicPathSmoother.ts';
 import {
   formatTrafficBytes,
   formatTrafficRate,
@@ -513,7 +514,7 @@ export function initDashboardRenderOrchestrator(ctx: AppContext) {
       const vy = histSnap ? Number(histSnap.acn.velY ?? 0) : Number(liveAcn?.velocity?.[1] ?? liveAcn?.vel_y ?? 0);
       const spdMs = Math.hypot(vx, vy);
       const hdgDeg = histSnap
-        ? (((histSnap.acn.headingRad * 180) / Math.PI) % 360 + 360) % 360
+        ? headingRadToNavDeg(histSnap.acn.headingRad)
         : Number(liveAcn?.heading_deg ?? (((Math.atan2(vx, vy) * 180) / Math.PI + 360) % 360));
       const covKm = histSnap ? histSnap.acn.coverageRadiusKm : liveAcn?.coverage_radius_km;
       const hGeo = mainTerrainEngine.worldToLatLon(ax, ay);
@@ -1348,9 +1349,10 @@ export function initDashboardRenderOrchestrator(ctx: AppContext) {
         : [];
 
     const activeTeamId = state.selectedTeamId;
+    const simTimeS = Number.isFinite(frame?.sim_time_s) ? frame.sim_time_s : undefined;
     const report = activeTeamId
-      ? evaluateTeam5QiBearerSlaMetrics(nodes, activeTeamId, allocs)
-      : evaluate5QiBearerSlaMetrics(nodes, allocs);
+      ? evaluateTeam5QiBearerSlaMetrics(nodes, activeTeamId, allocs, simTimeS)
+      : evaluate5QiBearerSlaMetrics(nodes, allocs, simTimeS);
     const activeTeamName = activeTeamId
       ? (nodes.find(n => n.team_id === activeTeamId)?.team_name ?? activeTeamId)
       : null;

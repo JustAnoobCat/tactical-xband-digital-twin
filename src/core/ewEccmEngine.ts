@@ -327,6 +327,10 @@ export interface NodeEwJammerMitigationParams {
   readonly jammerPosEnu: readonly [number, number] | readonly [number, number, number];
   readonly targetBearingDeg: number;
   readonly channelBandwidthHz: number;
+  readonly spreadBandwidthHz?: number;
+  readonly partialBandJamFraction?: number;
+  readonly nullBeamwidthDeg?: number;
+  readonly maxNullDepthDb?: number;
 }
 
 export interface NodeEwJammerMitigationOutcome {
@@ -359,8 +363,8 @@ export function computeNodeEwJammerMitigation(params: NodeEwJammerMitigationPara
     spatialNullRejectionDb = computeMvdrNullSteeringRejectionDb({
       desiredAzimuthDeg: params.targetBearingDeg,
       jammerAzimuthDeg,
-      nullBeamwidthDeg: 12.0,
-      maxNullDepthDb: 25.0,
+      nullBeamwidthDeg: params.nullBeamwidthDeg ?? 12.0,
+      maxNullDepthDb: params.maxNullDepthDb ?? 25.0,
     });
   }
 
@@ -369,9 +373,9 @@ export function computeNodeEwJammerMitigation(params: NodeEwJammerMitigationPara
     const chBwHz = Math.max(0.1e6, params.channelBandwidthHz || 1e6);
     eccmProcessingGainDb = computeSpreadSpectrumProcessingGainDb({
       eccmMode: params.eccmMode,
-      spreadBandwidthHz: 20e6,
+      spreadBandwidthHz: Math.max(chBwHz, params.spreadBandwidthHz ?? 20e6),
       signalBandwidthHz: chBwHz,
-      partialBandJamFraction: 1.0,
+      partialBandJamFraction: params.partialBandJamFraction ?? 1.0,
     });
   }
 
@@ -397,6 +401,7 @@ export interface LiveEwEccmTelemetryParams {
   readonly enableAntiSpoofHoldover: boolean;
   readonly gnssSpoofElapsedSec: number;
   readonly tdmaConfig: { fixedSlotCount?: number; frameDurationMs: number; ctrlDurationMs: number; dlMinDurationMs: number };
+  readonly activeNodeCount?: number;
   readonly carrierFrequencyHz: number;
   readonly jammerShieldLossDb: number;
   readonly liveMeanProcessingGainDb: number;
@@ -406,6 +411,10 @@ export interface LiveEwEccmTelemetryParams {
   readonly liveJammerSuppressed: boolean;
   readonly liveMaxSlantRangeM: number;
   readonly selectedNodeTxPowerDbm: number;
+  readonly txGainDbi?: number;
+  readonly esmSensitivityDbm?: number;
+  readonly esmAntennaGainDbi?: number;
+  readonly esmDistanceM?: number;
 }
 
 /**
@@ -419,9 +428,10 @@ export function evaluateLiveEwEccmTelemetry(params: LiveEwEccmTelemetryParams): 
   const taDriftRangeErrorM = (SPEED_OF_LIGHT_M_S * (taDriftUs * 1e-6)) / 2.0;
   const effectiveTaResidualErrorM = 50.0 + taDriftRangeErrorM;
 
-  const slotsPerFrame = params.tdmaConfig.fixedSlotCount ?? 16;
+  const fallbackSlots = params.activeNodeCount && params.activeNodeCount > 0 ? params.activeNodeCount : 16;
+  const slotsPerFrame = params.tdmaConfig.fixedSlotCount ?? fallbackSlots;
   const uplinkMs = Math.max(1.0, params.tdmaConfig.frameDurationMs - params.tdmaConfig.ctrlDurationMs - params.tdmaConfig.dlMinDurationMs);
-  const slotDurationMs = uplinkMs / slotsPerFrame;
+  const slotDurationMs = uplinkMs / Math.max(1, slotsPerFrame);
   const slotDurationUs = slotDurationMs * 1000.0;
   const propagationRttUs = ((2.0 * (params.liveMaxSlantRangeM || 10000.0)) / SPEED_OF_LIGHT_M_S) * 1e6;
   const taResidualRttUs = ((2.0 * effectiveTaResidualErrorM) / SPEED_OF_LIGHT_M_S) * 1e6;
@@ -430,12 +440,12 @@ export function evaluateLiveEwEccmTelemetry(params: LiveEwEccmTelemetryParams): 
 
   const esmRes = evaluateAdversaryEsmLpi({
     txPowerDbm: params.selectedNodeTxPowerDbm,
-    txGainDbi: 3.0,
+    txGainDbi: params.txGainDbi ?? 3.0,
     friendlyRangeM: params.liveMaxSlantRangeM || 10000.0,
     freqHz: params.carrierFrequencyHz,
-    esmSensitivityDbm: -105.0,
-    esmAntennaGainDbi: 6.0,
-    esmDistanceM: 15000.0,
+    esmSensitivityDbm: params.esmSensitivityDbm ?? -105.0,
+    esmAntennaGainDbi: params.esmAntennaGainDbi ?? 6.0,
+    esmDistanceM: params.esmDistanceM ?? 15000.0,
     esmTerrainShieldDb: params.jammerShieldLossDb,
   });
 

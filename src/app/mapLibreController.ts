@@ -13,6 +13,7 @@ import type { TerrainBoundsLike } from './windowBindings.d.ts';
 import type { AcnTelemetry, NodeTelemetryItem, TelemetryFrame } from '../shared/workerProtocol.ts';
 import { cartesianToGeodetic, geodeticToCartesian, METERS_PER_DEG_LON } from '../core/geodesy.ts';
 import { obstacleContainsPoint, obstacleFootprintPoints } from '../core/obstacles.ts';
+import { headingRadToNavDeg } from '../core/kinematicPathSmoother.ts';
 import { evaluateCursorRfProbe } from '../core/cursorProbeEngine.ts';
 import { classifyAndStyleLink } from '../ui/mapLinkStyles.ts';
 import { getMapZoomLodTier } from '../ui/workbench/mapLayerRegistry.ts';
@@ -1046,11 +1047,12 @@ export function initMapLibreController(ctx: AppContext): void {
     const vz = Number(histSnap ? histSnap.acn.velZ : liveAcn?.vel_z ?? 0);
     const acnAltM = Number(histSnap ? histSnap.acn.altitudeMslM : liveAcn?.altitude_msl_m ?? 5000);
     const acnAglM = Number(histSnap ? histSnap.acn.altitudeAglM : liveAcn?.altitude_agl_m);
+    const cwHeadingRad = Number.isFinite(headingRad) ? (Math.PI / 2 - headingRad) : undefined;
     const headingDeg = resolveAcnHeadingDeg({
       velX: vx,
       velY: vy,
-      acnHeadingDeg: histSnap?.acn_heading_deg ?? state.latestTelemetry?.acn_heading_deg,
-      headingRad,
+      acnHeadingDeg: histSnap?.acn_heading_deg ?? liveAcn?.heading_deg ?? state.latestTelemetry?.acn_heading_deg,
+      headingRad: cwHeadingRad,
     });
     const isClamped = Boolean(histSnap ? histSnap.acn.isTerrainClamped : liveAcn?.is_terrain_clamped);
 
@@ -2468,7 +2470,7 @@ export function initMapLibreController(ctx: AppContext): void {
                 typeof acnHeadingRaw === 'number' && Number.isFinite(acnHeadingRaw)
                   ? acnHeadingRaw
                   : typeof acnHeadingRad === 'number' && Number.isFinite(acnHeadingRad)
-                    ? (((acnHeadingRad * 180) / Math.PI) % 360 + 360) % 360
+                    ? headingRadToNavDeg(acnHeadingRad)
                     : 0;
 
               state.tbCursorProbeLive = evaluateCursorRfProbe(
@@ -2480,7 +2482,9 @@ export function initMapLibreController(ctx: AppContext): void {
                   const e = sampleDemSafe(simCtx.terrainEngine, x, y).elevationM;
                   return Number.isFinite(e) ? e : 0;
                 },
-                state.tbProbePinnedP1
+                state.tbProbePinnedP1,
+                simCtx.rfConfig,
+                simCtx.envConfig
               );
               actions.updateProbeUiReadouts(state.tbCursorProbeLive);
               updateMapLibreOverlay();

@@ -292,7 +292,8 @@ function extractNodeBearerSojournMs(node: any, qos5qi: number, pdbMs: number, si
  */
 export function evaluate5QiBearerSlaMetrics(
   nodes: readonly any[],
-  ganttAllocations?: readonly any[]
+  ganttAllocations?: readonly any[],
+  simTimeS?: number
 ): QosNetworkSlaReport {
   const nodeList = Array.isArray(nodes) ? nodes : [];
   const totalNodes = nodeList.length;
@@ -310,7 +311,7 @@ export function evaluate5QiBearerSlaMetrics(
       const bits = extractBearerBacklogBits(node, def.qos5qi, def.defaultBytes);
       bearerBacklogBits += bits;
 
-      const nodeSojournMs = extractNodeBearerSojournMs(node, def.qos5qi, def.pdbMs);
+      const nodeSojournMs = extractNodeBearerSojournMs(node, def.qos5qi, def.pdbMs, simTimeS);
       if (nodeSojournMs > estimatedMaxSojournMs) {
         estimatedMaxSojournMs = nodeSojournMs;
       }
@@ -429,7 +430,8 @@ export function filterNodesByTeam<T extends { readonly team_id?: string | null; 
 export function evaluateTeam5QiBearerSlaMetrics(
   nodes: readonly any[],
   teamIdOrSelection: string,
-  ganttAllocations?: readonly any[]
+  ganttAllocations?: readonly any[],
+  simTimeS?: number
 ): QosNetworkSlaReport {
   const members = filterNodesByTeam(nodes, teamIdOrSelection);
   const memberIds = new Set(
@@ -438,5 +440,5 @@ export function evaluateTeam5QiBearerSlaMetrics(
   const filteredAllocs = Array.isArray(ganttAllocations)
     ? ganttAllocations.filter((a: any) => memberIds.has(a.nodeId ?? a.node_id))
     : undefined;
-  return evaluate5QiBearerSlaMetrics(members, filteredAllocs);
+  return evaluate5QiBearerSlaMetrics(members, filteredAllocs, simTimeS);
 }

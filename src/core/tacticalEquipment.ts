@@ -26,9 +26,14 @@ import {
   type ManualFec,
 } from './config';
 import { LinkBudgetEngine, type LinkStatus } from './linkBudget';
-import { THEATER_BIOMES, type BiomeId } from './biomePhysics';
+import {
+  THEATER_BIOMES,
+  computeItuR833VegetationLossDb,
+  computeGoldhirshDustAttenuationDb,
+  type BiomeId,
+} from './biomePhysics';
 import type { TerrainEngine, TerrainObstruction } from './terrain';
-import type { QuadSectorAntennaEngine, AcnAttitudeState } from './antennaArray';
+import { QuadSectorAntennaEngine, worldLosToBodyFrame, type AcnAttitudeState } from './antennaArray';
 
 export type TacticalEquipmentType = 'barrage_jammer' | 'spot_jammer' | 'relay_mast' | 'esm_sensor';
 
@@ -386,6 +391,39 @@ function computeSpotJammerGainOffsetDb(
   return Math.max(-20.0, 6.0 - 12.0 * Math.pow(deltaDeg / halfBw, 2));
 }
 
+function computeEquipmentBiomeClutterLossDb(
+  posA: Position3D,
+  posB: Position3D,
+  d3dM: number,
+  terrainEngine: TerrainEngine,
+  rfConfig: RFConfig
+): number {
+  const bId = terrainEngine.activeBiomeId ?? 'alpine_mountain';
+  const bDef = THEATER_BIOMES[bId] ?? THEATER_BIOMES.alpine_mountain;
+  const fGhz = (rfConfig.carrierFrequencyHz || 8.0e9) / 1e9;
+  const horizM = Math.max(1.0, Math.hypot(posB[0] - posA[0], posB[1] - posA[1]));
+  const dz = Math.abs(posB[2] - posA[2]);
+  const sinEl = Math.max(dz / Math.max(1.0, Math.hypot(horizM, dz)), 0.15);
+  const vegLossDb =
+    bDef.defaultFoliageDepthM > 0.0
+      ? computeItuR833VegetationLossDb(
+          fGhz,
+          bDef.defaultFoliageDepthM,
+          bId === 'tropical_jungle' ? 'tropical-dense' : 'temperate-woodland',
+          sinEl
+        )
+      : 0.0;
+  const gA = terrainEngine.getElevation(posA[0], posA[1]);
+  const gB = terrainEngine.getElevation(posB[0], posB[1]);
+  const aglA = Number.isFinite(gA) ? Math.max(1.0, posA[2] - gA) : Math.max(1.0, posA[2]);
+  const aglB = Number.isFinite(gB) ? Math.max(1.0, posB[2] - gB) : Math.max(1.0, posB[2]);
+  const dustLossDb =
+    bDef.defaultDustVisibilityKm < 10.0
+      ? computeGoldhirshDustAttenuationDb(fGhz, d3dM / 1000.0, bDef.defaultDustVisibilityKm, aglA, aglB)
+      : 0.0;
+  return vegLossDb + dustLossDb;
+}
+
 function evaluateSingleJammerPath(
   jPos: Position3D,
   eirpDbm: number,
@@ -411,7 +449,8 @@ function evaluateSingleJammerPath(
   const gasJ = LinkBudgetEngine.computeGaseousAttenuationDb(dJammerM, jPos[2], acnPos[2], rfConfig.carrierFrequencyHz);
   const freezingIsothermM = THEATER_BIOMES[terrainEngine.activeBiomeId]?.freezingIsothermM ?? 4800.0;
   const rainJ = LinkBudgetEngine.computeRainAttenuationDb(dJammerM, envConfig, jPos[2], acnPos[2], freezingIsothermM, rfConfig.carrierFrequencyHz);
-  const lossJ = fsplJ + shieldLossDb + gasJ + rainJ + rfConfig.cableLossDb;
+  const clutterJ = computeEquipmentBiomeClutterLossDb(jPos, acnPos, dJammerM, terrainEngine, rfConfig);
+  const lossJ = fsplJ + shieldLossDb + gasJ + rainJ + clutterJ + rfConfig.cableLossDb;
   const spotGainDb = isSpot ? computeSpotJammerGainOffsetDb(jPos, acnPos, azimuthDeg, beamwidthDeg) : 0.0;
   const effEirpDbm = eirpDbm + spotGainDb;
 
@@ -756,8 +795,8 @@ export function evaluateDeployedRelayMastBoost(params: {
       txY: mastPos[1],
       rxX: params.acnPos[0],
       rxY: params.acnPos[1],
-      txAltAglM: params.acnAltAglM,
-      rxAltAglM: mast.heightAglM,
+      txAltAglM: mast.heightAglM,
+      rxAltAglM: params.acnAltAglM,
       biomeId: (params.biomeId ?? params.terrainEngine.activeBiomeId) as BiomeId,
     });
     if (!hop2Link.isOutage && hop2Link.bitrateBps > 0) {
@@ -811,8 +850,8 @@ export function evaluateDeployedRelayMastBoost(params: {
         txY: node.position[1],
         rxX: mastPos[0],
         rxY: mastPos[1],
-        txAltAglM: mast.heightAglM,
-        rxAltAglM: node.aglM,
+        txAltAglM: node.aglM,
+        rxAltAglM: mast.heightAglM,
         biomeId: (params.biomeId ?? params.terrainEngine.activeBiomeId) as BiomeId,
       });
 
@@ -854,6 +893,9 @@ export interface EsmInterceptReading {
 export function evaluateDeployedEsmIntercept(params: {
   readonly equipment: readonly TacticalEquipmentItem[];
   readonly acnPos: Position3D;
+  readonly acnVel?: Position3D;
+  readonly acnAttitude?: AcnAttitudeState;
+  readonly antennaEngine?: QuadSectorAntennaEngine;
   readonly nodes?: readonly RelayMastEvaluationNode[];
   readonly terrainEngine: TerrainEngine;
   readonly rfConfig: RFConfig;
@@ -870,8 +912,8 @@ export function evaluateDeployedEsmIntercept(params: {
   if (!hasEsm) return undefined;
 
   const readings = new Map<string, EsmInterceptReading>();
-  const acnEirpDbm = params.rfConfig.acnTxPowerDbm + params.rfConfig.acnAntennaGainDbi;
   const esmAntennaGainDbi = 0.0;
+  const acnVel = params.acnVel ?? [0.0, 1.0, 0.0];
 
   const freezingIsothermM = THEATER_BIOMES[params.terrainEngine.activeBiomeId]?.freezingIsothermM ?? 4800.0;
   for (let i = 0; i < params.equipment.length; i++) {
@@ -880,13 +922,53 @@ export function evaluateDeployedEsmIntercept(params: {
     const esmPos: Position3D = [eq.xM, eq.yM, eq.zM];
     const sensitivityDbm = eq.sensitivityDbm ?? DEFAULT_ESM_SENSITIVITY_DBM;
 
-    // 1. ACN downlink intercept
+    // 1. ACN downlink intercept (with 4-sector body-frame antenna pattern, cable loss & biome clutter)
     const dAcnM = Math.max(1.0, Math.hypot(params.acnPos[0] - esmPos[0], params.acnPos[1] - esmPos[1], params.acnPos[2] - esmPos[2]));
     const obsAcn = params.terrainEngine.evaluateTerrainObstruction(params.acnPos, esmPos, params.rfConfig, params.envConfig);
     const fsplAcn = LinkBudgetEngine.computeFsplDb(dAcnM, params.rfConfig.carrierFrequencyHz, params.rfConfig.speedOfLight);
     const gasAcn = LinkBudgetEngine.computeGaseousAttenuationDb(dAcnM, params.acnPos[2], esmPos[2], params.rfConfig.carrierFrequencyHz);
     const rainAcn = LinkBudgetEngine.computeRainAttenuationDb(dAcnM, params.envConfig, params.acnPos[2], esmPos[2], freezingIsothermM, params.rfConfig.carrierFrequencyHz);
-    let maxRxDbm = acnEirpDbm + esmAntennaGainDbi - (fsplAcn + (obsAcn.diffractionLossDb ?? 0.0) + gasAcn + rainAcn);
+    const clutterAcn = computeEquipmentBiomeClutterLossDb(params.acnPos, esmPos, dAcnM, params.terrainEngine, params.rfConfig);
+
+    let acnDirectionalGainDbi = params.rfConfig.acnAntennaGainDbi;
+    if (params.antennaEngine) {
+      const sEval = params.antennaEngine.evaluateNodeSector(
+        -998,
+        params.acnPos,
+        acnVel,
+        esmPos,
+        params.rfConfig.acnAntennaGainDbi,
+        false,
+        params.acnAttitude
+      );
+      acnDirectionalGainDbi = params.rfConfig.acnAntennaGainDbi - sEval.patternRollOffDb;
+    } else {
+      const headingDeg = params.acnAttitude?.headingDeg ?? (((Math.atan2(acnVel[0], acnVel[1]) * 180.0) / Math.PI + 360.0) % 360.0);
+      const bodyLos = worldLosToBodyFrame(
+        esmPos[0] - params.acnPos[0],
+        esmPos[1] - params.acnPos[1],
+        esmPos[2] - params.acnPos[2],
+        {
+          headingDeg,
+          pitchDeg: params.acnAttitude?.pitchDeg ?? 0.0,
+          rollDeg: params.acnAttitude?.bankDeg ?? 0.0,
+        }
+      );
+      const nearestCenter = (Math.round(bodyLos.bodyAzimuthDeg / 90.0) * 90.0) % 360.0;
+      const offAzDeg = QuadSectorAntennaEngine.wrapSignedDeg(bodyLos.bodyAzimuthDeg - nearestCenter);
+      const hpbwAz = params.rfConfig.acnSectorHpbwAzDeg ?? 90.0;
+      const hpbwEl = params.rfConfig.acnSectorHpbwElDeg ?? 65.0;
+      const downtilt = params.rfConfig.acnSectorDowntiltDeg ?? -15.0;
+      const azLoss = Math.min(12.0 * Math.pow(offAzDeg / hpbwAz, 2), 25.0);
+      const elLoss = Math.min(12.0 * Math.pow((bodyLos.bodyElevationDeg - downtilt) / hpbwEl, 2), 25.0);
+      acnDirectionalGainDbi -= Math.min(azLoss + elLoss, 25.0);
+    }
+
+    let maxRxDbm =
+      params.rfConfig.acnTxPowerDbm +
+      acnDirectionalGainDbi +
+      esmAntennaGainDbi -
+      (fsplAcn + (obsAcn.diffractionLossDb ?? 0.0) + gasAcn + rainAcn + clutterAcn + params.rfConfig.cableLossDb);
 
     // 2. Ground terminal uplink intercept
     const nodes = params.nodes ?? [];
@@ -898,8 +980,13 @@ export function evaluateDeployedEsmIntercept(params: {
       const fsplNode = LinkBudgetEngine.computeFsplDb(dNodeM, params.rfConfig.carrierFrequencyHz, params.rfConfig.speedOfLight);
       const gasNode = LinkBudgetEngine.computeGaseousAttenuationDb(dNodeM, node.position[2], esmPos[2], params.rfConfig.carrierFrequencyHz);
       const rainNode = LinkBudgetEngine.computeRainAttenuationDb(dNodeM, params.envConfig, node.position[2], esmPos[2], freezingIsothermM, params.rfConfig.carrierFrequencyHz);
+      const clutterNode = computeEquipmentBiomeClutterLossDb(node.position, esmPos, dNodeM, params.terrainEngine, params.rfConfig);
       const nodeTxPowerDbm = node.txPowerDbm ?? params.rfConfig.getTransmitterParams(node.nodeType === 'convoy' ? 'vehicular' : node.nodeType).txPowerDbm;
-      const rxNodeDbm = nodeTxPowerDbm + txGain + esmAntennaGainDbi - (fsplNode + (obsNode.diffractionLossDb ?? 0.0) + gasNode + rainNode);
+      const rxNodeDbm =
+        nodeTxPowerDbm +
+        txGain +
+        esmAntennaGainDbi -
+        (fsplNode + (obsNode.diffractionLossDb ?? 0.0) + gasNode + rainNode + clutterNode + params.rfConfig.cableLossDb);
       if (rxNodeDbm > maxRxDbm) {
         maxRxDbm = rxNodeDbm;
       }

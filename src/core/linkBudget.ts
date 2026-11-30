@@ -231,6 +231,8 @@ export interface EvaluateLinkOptions {
   readonly biomeId?: BiomeId;
   readonly txAltAglM?: number;
   readonly rxAltAglM?: number;
+  readonly nodeId?: number;
+  readonly simTimeS?: number;
 }
 
 export class LinkBudgetEngine {
@@ -873,7 +875,9 @@ export class LinkBudgetEngine {
     } else if (effFadingGainDb === undefined && env.ricianFadingEnabled) {
       const elev = sectorEval?.elevationAngleDeg ?? 0.0;
       const fDoppler = dopplerShiftHz ?? 0.0;
-      const rician = LinkBudgetEngine.computeRicianMultipathFading(0, 0, elev, effDiffractionLossDb, fDoppler);
+      const fadeNodeId = opts?.nodeId ?? 0;
+      const fadeTimeS = opts?.simTimeS ?? effBiomeEmParams?.simTimeSec ?? 0.0;
+      const rician = LinkBudgetEngine.computeRicianMultipathFading(fadeNodeId, fadeTimeS, elev, effDiffractionLossDb, fDoppler);
       effFadingGainDb = rician.fadingGainDb;
       effRicianKDb = rician.ricianKFactorDb;
     }

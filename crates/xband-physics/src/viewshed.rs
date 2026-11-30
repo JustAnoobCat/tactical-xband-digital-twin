@@ -218,6 +218,67 @@ fn compute_rain_loss_db(
     (gamma_r * rain_path_km * (f_liquid + 0.08 * (1.0 - f_liquid))).max(0.0)
 }
 
+/// ITU-R P.833-10 canopy attenuation matching `computeItuR833VegetationLossDb`.
+#[inline]
+pub fn compute_vegetation_loss_db(
+    freq_ghz: f64,
+    foliage_depth_m: f64,
+    tropical_dense: bool,
+    sin_elevation: f64,
+) -> f64 {
+    if foliage_depth_m <= 0.0 || !foliage_depth_m.is_finite() {
+        return 0.0;
+    }
+    let f_ghz = if freq_ghz.is_finite() { freq_ghz.max(0.1) } else { 8.0 };
+    let eff_sin_el = if sin_elevation.is_finite() {
+        sin_elevation.abs().max(0.15)
+    } else {
+        1.0
+    };
+    let depth = foliage_depth_m.max(0.0) / eff_sin_el;
+    let gamma_v = if tropical_dense { 1.25 } else { 0.75 };
+    let am = if tropical_dense { 28.0 } else { 22.0 };
+    let freq_scaling = (f_ghz / 8.0).powf(0.39);
+    let saturation_loss = am * (1.0 - (-(depth * gamma_v) / am).exp());
+    (saturation_loss * freq_scaling).clamp(0.0, 45.0)
+}
+
+/// Goldhirsh (2001) sand/dust storm attenuation bounded to 1,500 m AGL matching `computeGoldhirshDustAttenuationDb`.
+#[inline]
+pub fn compute_dust_storm_loss_db(
+    freq_ghz: f64,
+    path_length_km: f64,
+    visibility_km: f64,
+    alt1_agl_m: Option<f64>,
+    alt2_agl_m: Option<f64>,
+) -> f64 {
+    if visibility_km >= 10.0
+        || path_length_km <= 0.0
+        || !path_length_km.is_finite()
+        || !visibility_km.is_finite()
+    {
+        return 0.0;
+    }
+    let mut dust_fraction = 1.0;
+    if let (Some(a1), Some(a2)) = (alt1_agl_m, alt2_agl_m) {
+        if a1.is_finite() && a2.is_finite() {
+            let z_low = a1.min(a2).max(0.0);
+            let z_high = a1.max(a2).max(0.0);
+            if z_low >= 1500.0 {
+                return 0.0;
+            }
+            if z_high > 1500.0 {
+                dust_fraction = ((1500.0 - z_low) / (z_high - z_low).max(1e-6)).clamp(0.0, 1.0);
+            }
+        }
+    }
+    let f_ghz = if freq_ghz.is_finite() { freq_ghz.max(0.1) } else { 8.0 };
+    let v_km = visibility_km.clamp(0.02, 10.0);
+    let d_km = path_length_km.max(0.0) * dust_fraction;
+    let alpha_db_km = 0.018 * f_ghz * v_km.powf(-1.07);
+    (alpha_db_km * d_km).clamp(0.0, 45.0)
+}
+
 /// Computes the polar RF viewshed sweep (`num_bearings x num_ranges`) into caller-owned slices.
 pub fn compute_polar_viewshed_into(
     dem: &DemGridSpec<'_>,

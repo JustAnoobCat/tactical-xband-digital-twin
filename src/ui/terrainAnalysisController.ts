@@ -11,6 +11,7 @@
 
 import { EnvironmentConfig, RFConfig } from '../core/config';
 import { LinkBudgetEngine, MODCOD_TABLE } from '../core/linkBudget';
+import type { BiomeId } from '../core/biomePhysics';
 import type { Obstacle } from '../core/obstacles';
 
 export const EFFECTIVE_EARTH_RADIUS_M = (4.0 / 3.0) * 6371000.0; // 8,494,666.67 m
@@ -103,11 +104,18 @@ export function lookupModcodFromSnr(snrDb: number): string {
 /**
  * Computes complete CloudRF-style Fresnel, bulge, diffraction loss, and SNR metrics along a transect.
  */
+export interface TerrainAnalysisPhysicsOptions {
+  readonly rfConfig?: RFConfig;
+  readonly envConfig?: EnvironmentConfig;
+  readonly biomeId?: BiomeId;
+}
+
 export function computeTransectRfMetrics(
   elevations: readonly number[],
   totalDistM: number,
   txMastM: number,
   rxMastM: number,
+  options?: TerrainAnalysisPhysicsOptions,
 ): TransectRfMetrics {
   const n = elevations.length;
   if (n < 2 || totalDistM <= 0) {
@@ -121,6 +129,12 @@ export function computeTransectRfMetrics(
       points: [],
     };
   }
+
+  const effRf = options?.rfConfig ?? DEFAULT_ANALYSIS_RF_CONFIG;
+  const effEnv = options?.envConfig ?? DEFAULT_ANALYSIS_ENV_CONFIG;
+  const effK = effEnv.effectiveEarthRadiusFactor > 0 ? effEnv.effectiveEarthRadiusFactor : 4.0 / 3.0;
+  const effRadiusM = effK * 6371000.0;
+  const effLambdaM = effRf.wavelengthM > 0 ? effRf.wavelengthM : X_BAND_WAVELENGTH_M;
 
   const zStart = elevations[0] + txMastM;
   const zEnd = elevations[n - 1] + rxMastM;
@@ -136,10 +150,10 @@ export function computeTransectRfMetrics(
   for (let i = 0; i < n; i++) {
     const sM = i * stepDistM;
     const terrainM = elevations[i];
-    const bulgeM = computeEarthBulgeM(sM, totalDistM);
+    const bulgeM = computeEarthBulgeM(sM, totalDistM, effRadiusM);
     const bulgedTerrainM = terrainM + bulgeM;
     const losM = zStart + (sM / totalDistM) * (zEnd - zStart);
-    const f1Radius = computeFresnelRadiusM(sM, totalDistM);
+    const f1Radius = computeFresnelRadiusM(sM, totalDistM, effLambdaM);
     const f1Lower06 = losM - 0.6 * f1Radius;
     const clearanceM = losM - bulgedTerrainM;
     const isIntruding = bulgedTerrainM > f1Lower06;
@@ -156,7 +170,7 @@ export function computeTransectRfMetrics(
       const d1 = Math.max(1.0, sM);
       const d2 = Math.max(1.0, totalDistM - sM);
       const hObstacle = bulgedTerrainM - losM; // positive when terrain penetrates above LOS
-      const nu = hObstacle * Math.sqrt((2.0 / X_BAND_WAVELENGTH_M) * (1.0 / d1 + 1.0 / d2));
+      const nu = hObstacle * Math.sqrt((2.0 / effLambdaM) * (1.0 / d1 + 1.0 / d2));
       if (nu > maxNu) {
         maxNu = nu;
       }
@@ -183,11 +197,14 @@ export function computeTransectRfMetrics(
     nodeType: 'soldier',
     slantRangeM: slantM,
     diffractionLossDb: p526DiffractionLossDb,
-    rf: DEFAULT_ANALYSIS_RF_CONFIG,
-    env: DEFAULT_ANALYSIS_ENV_CONFIG,
+    rf: effRf,
+    env: effEnv,
     obstacleBlocked: false,
     nodeAltM: Math.min(zStart, zEnd),
     acnAltM: Math.max(zStart, zEnd),
+    txAltAglM: txMastM,
+    rxAltAglM: rxMastM,
+    biomeId: options?.biomeId,
   });
   const estSnrDb = linkStatus.snrDb;
   const estModcod = lookupModcodFromSnr(estSnrDb);
@@ -230,7 +247,14 @@ export function evaluateVirtualTerminalLink(
   probeAglM: number,
   acnPos: [number, number, number],
   sampleElevationFn: (x: number, y: number) => number,
+  options?: TerrainAnalysisPhysicsOptions,
 ): ProbeLinkTelemetry {
+  const effRf = options?.rfConfig ?? DEFAULT_ANALYSIS_RF_CONFIG;
+  const effEnv = options?.envConfig ?? DEFAULT_ANALYSIS_ENV_CONFIG;
+  const effK = effEnv.effectiveEarthRadiusFactor > 0 ? effEnv.effectiveEarthRadiusFactor : 4.0 / 3.0;
+  const effRadiusM = effK * 6371000.0;
+  const effLambdaM = effRf.wavelengthM > 0 ? effRf.wavelengthM : X_BAND_WAVELENGTH_M;
+
   const probeAltM = probeElevM + probeAglM;
   const dx = acnPos[0] - probeX;
   const dy = acnPos[1] - probeY;
@@ -252,7 +276,7 @@ export function evaluateVirtualTerminalLink(
     const sy = probeY + dy * t;
     const rayZ = probeAltM + dz * t;
     const terrainZ = sampleElevationFn(sx, sy);
-    const bulge = computeEarthBulgeM(horizDistM * t, horizDistM);
+    const bulge = computeEarthBulgeM(horizDistM * t, horizDistM, effRadiusM);
     const effTerrainZ = terrainZ + bulge;
 
     if (effTerrainZ >= rayZ) {
@@ -262,7 +286,7 @@ export function evaluateVirtualTerminalLink(
     const d1 = Math.max(1.0, horizDistM * t);
     const d2 = Math.max(1.0, horizDistM * (1.0 - t));
     const h = effTerrainZ - rayZ;
-    const nu = h * Math.sqrt((2.0 / X_BAND_WAVELENGTH_M) * (1.0 / d1 + 1.0 / d2));
+    const nu = h * Math.sqrt((2.0 / effLambdaM) * (1.0 / d1 + 1.0 / d2));
     if (nu > maxNu) {
       maxNu = nu;
     }
@@ -273,8 +297,8 @@ export function evaluateVirtualTerminalLink(
     nodeType: 'soldier',
     slantRangeM: Math.max(1.0, slantM),
     diffractionLossDb: diffLossDb,
-    rf: DEFAULT_ANALYSIS_RF_CONFIG,
-    env: DEFAULT_ANALYSIS_ENV_CONFIG,
+    rf: effRf,
+    env: effEnv,
     obstacleBlocked: false,
     nodeAltM: probeAltM,
     acnAltM: acnPos[2],
@@ -282,6 +306,8 @@ export function evaluateVirtualTerminalLink(
     txY: probeY,
     rxX: acnPos[0],
     rxY: acnPos[1],
+    txAltAglM: probeAglM,
+    biomeId: options?.biomeId,
   });
   const sinrDb = linkStatus.sinrDb ?? linkStatus.snrDb;
   const modcod = lookupModcodFromSnr(sinrDb);

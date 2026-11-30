@@ -298,7 +298,9 @@ export function generateSpectralElevationGrid(
   size: number = DEFAULT_GRID_SIZE,
   theaterExtentM: number = THEATER_EXTENT_1200KM_M,
   beta: number = 2.3,
-  seed: number = 42
+  seed: number = 42,
+  bounds?: ElevationGridBounds,
+  northUp: boolean = false
 ): Float32Array {
   const real = new Float64Array(size * size);
   const imag = new Float64Array(size * size);
@@ -372,16 +374,21 @@ export function generateSpectralElevationGrid(
   const ang = (35.0 * Math.PI) / 180.0;
   const sinA = Math.sin(ang);
   const cosA = Math.cos(ang);
-  const step = (theaterExtentM * 2.0) / (size - 1);
+  const minX = bounds ? bounds.minX : -theaterExtentM;
+  const maxX = bounds ? bounds.maxX : theaterExtentM;
+  const minY = bounds ? bounds.minY : -theaterExtentM;
+  const maxY = bounds ? bounds.maxY : theaterExtentM;
+  const stepX = (maxX - minX) / Math.max(1, size - 1);
+  const stepY = (maxY - minY) / Math.max(1, size - 1);
 
   const out = new Float32Array(size * size);
   let minComb = Number.POSITIVE_INFINITY;
   let maxComb = Number.NEGATIVE_INFINITY;
 
   for (let r = 0; r < size; r++) {
-    const y = -theaterExtentM + r * step;
+    const y = northUp ? maxY - r * stepY : minY + r * stepY;
     for (let c = 0; c < size; c++) {
-      const x = -theaterExtentM + c * step;
+      const x = minX + c * stepX;
       const idx = r * size + c;
       const normFbm = (real[idx] - minFbm) / fbmRange;
 
@@ -668,7 +675,7 @@ export function generateBiomeElevationGrid(
       return generateMaritimeLittoralElevationGrid(size, theaterExtentM, seed, bounds);
     case 'alpine_mountain':
     default:
-      return generateSpectralElevationGrid(size, theaterExtentM, 2.3, seed);
+      return generateSpectralElevationGrid(size, theaterExtentM, 2.3, seed, bounds, Boolean(bounds));
   }
 }
 
@@ -708,6 +715,22 @@ function getCachedSynthGrid(): Float32Array {
     _cachedSynthGrid = generateSpectralElevationGrid(DEFAULT_GRID_SIZE, THEATER_EXTENT_1200KM_M, 2.3, 42);
   }
   return _cachedSynthGrid;
+}
+
+const _cachedSynthBiomeGrids = new Map<string, Float32Array>();
+function getCachedSynthBiomeGrid(biomeId: BiomeId, extentM: number): Float32Array {
+  const key = `${biomeId}:${extentM}`;
+  let grid = _cachedSynthBiomeGrids.get(key);
+  if (!grid) {
+    grid = generateBiomeElevationGrid(biomeId, DEFAULT_GRID_SIZE, extentM, 42, {
+      minX: -extentM,
+      maxX: extentM,
+      minY: -extentM,
+      maxY: extentM,
+    });
+    _cachedSynthBiomeGrids.set(key, grid);
+  }
+  return grid;
 }
 
 export class TerrainEngine {
@@ -767,6 +790,8 @@ export class TerrainEngine {
         this.hasRealDem = true;
         this.terrainMode = 'real';
       } else {
+        this.realDemGrid = null;
+        this.hasRealDem = false;
         this.demMetadata = REAL_LADAKH_DEM_METADATA;
       }
       return;
@@ -1198,6 +1223,11 @@ const candidateUrls = url
     }
 
     // Procedural synthetic mode or fallback across 1,200 km theater
+    if (this.activeBiomeId !== 'alpine_mountain') {
+      const synthBiomeGrid = getCachedSynthBiomeGrid(this.activeBiomeId, this.theaterExtentM);
+      return this.interpolateGrid(synthBiomeGrid, xM, yM, true);
+    }
+
     const baseElev = this.interpolateGrid(getCachedSynthGrid(), xM, yM, false);
     if (!Number.isFinite(baseElev)) {
       return Number.NaN;
@@ -1300,9 +1330,15 @@ const candidateUrls = url
     d2M: number,
     wavelengthM: number
   ): number {
+    if (d1M <= 0.0 || d2M <= 0.0 || wavelengthM <= 0.0) {
+      return 0.0;
+    }
     const nu = hPenetrationM * Math.sqrt((2.0 / wavelengthM) * (1.0 / d1M + 1.0 / d2M));
+    if (nu <= -0.78) {
+      return 0.0;
+    }
     const arg = Math.sqrt(Math.pow(nu - 0.1, 2) + 1.0) + (nu - 0.1);
-    return 6.9 + 20.0 * Math.log10(Math.max(arg, 1e-9));
+    return Math.max(0.0, 6.9 + 20.0 * Math.log10(Math.max(arg, 1e-9)));
   }
 
   /**
@@ -1572,7 +1608,7 @@ const candidateUrls = url
         const losHeightM = nz + (apex.sBull / horizSpan) * (az - nz);
         const hBull = apex.zBull - losHeightM;
         const nu = hBull * Math.sqrt((2.0 / wavelength) * (1.0 / Math.max(1e-3, apex.sBull) + 1.0 / Math.max(1e-3, horizSpan - apex.sBull)));
-        const lossDb = TerrainEngine.computeKnifeEdgeLossDb(Math.max(0, hBull), apex.sBull, Math.max(1e-3, horizSpan - apex.sBull), wavelength);
+        const lossDb = TerrainEngine.computeKnifeEdgeLossDb(hBull, apex.sBull, Math.max(1e-3, horizSpan - apex.sBull), wavelength);
         bullingtonApex = {
           distM: apex.sBull,
           elevM: apex.zBull,
@@ -1591,7 +1627,7 @@ const candidateUrls = url
         const losHeightM = nz + (horizCritD1 / horizSpan) * (az - nz);
         const hBull = txHorizonElevM - losHeightM;
         const nu = hBull * Math.sqrt((2.0 / wavelength) * (1.0 / Math.max(1e-3, horizCritD1) + 1.0 / horizCritD2));
-        const lossDb = TerrainEngine.computeKnifeEdgeLossDb(Math.max(0, hBull), horizCritD1, horizCritD2, wavelength);
+        const lossDb = TerrainEngine.computeKnifeEdgeLossDb(hBull, horizCritD1, horizCritD2, wavelength);
         bullingtonApex = {
           distM: horizCritD1,
           elevM: txHorizonElevM,
@@ -1671,7 +1707,8 @@ const candidateUrls = url
       const peakCurv = computePeakCurvature(-minClearanceM);
       crestRadiusM = peakCurv.crestRadius;
       curvatureLossDb = peakCurv.curvLossDb;
-      diffractionLossDb = 6.0 * (1.0 - minClearanceRatio / 0.6) + curvatureLossDb;
+      const j0Db = 6.9 + 20.0 * Math.log10(Math.sqrt(1.01) - 0.1);
+      diffractionLossDb = j0Db * (1.0 - minClearanceRatio / 0.6) + curvatureLossDb;
       isLos = true;
     } else {
       isLos = false;
@@ -1745,7 +1782,7 @@ const candidateUrls = url
     const hasCadObstacles = this.obstacleField.all.length > 0;
     if (
       !hasCadObstacles &&
-      this.customElevationFn === null &&
+      !this.customElevationFn &&
       this.terrainMode === 'real' &&
       this.hasRealDem &&
       this.realDemGrid

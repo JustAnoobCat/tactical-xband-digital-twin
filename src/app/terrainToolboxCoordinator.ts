@@ -14,7 +14,9 @@ import {
   computeGeodeticRulerMetrics,
   evaluateRulerProfileAndBlockingPeak,
 } from '../core/geodeticRulerEngine.ts';
+import { headingRadToNavDeg } from '../core/kinematicPathSmoother.ts';
 import { evaluateCursorRfProbe } from '../core/cursorProbeEngine.ts';
+import { escapeAttr, escapeHtml } from '../ui/domSafety.ts';
 import { evaluateAoSwathAnalysis } from '../core/aoSwathScannerEngine.ts';
 import {
   buildRectanglePolygon,
@@ -318,7 +320,10 @@ export function initTerrainToolboxCoordinator(ctx: AppContext) {
     const rxMastM = Math.max(1, Math.min(2000, parseFloat($<HTMLInputElement>('tb-transect-rx-mast')?.value || '2') || 2));
     if (state.tbTransectResult && state.tbTransectResult.samples && state.tbTransectResult.samples.length >= 2) {
       const elevs = state.tbTransectResult.samples.map((s: { terrainMslM: number }) => s.terrainMslM);
-      const rf = computeTransectRfMetrics(elevs, state.tbTransectResult.totalHorizontalM, txMastM, rxMastM);
+      const rf = computeTransectRfMetrics(elevs, state.tbTransectResult.totalHorizontalM, txMastM, rxMastM, {
+        rfConfig: simCtx.rfConfig,
+        envConfig: simCtx.envConfig,
+      });
       setText('tb-transect-fresnel', `${rf.minF1ClearanceM.toFixed(1)} m (${Math.round(rf.minF1ClearancePct)}%)`);
       setText('tb-transect-diffraction', `${rf.p526DiffractionLossDb.toFixed(1)} dB`);
       setText('tb-transect-snr', `${rf.estSnrDb.toFixed(1)} dB / ${rf.estModcod}`);
@@ -532,7 +537,7 @@ export function initTerrainToolboxCoordinator(ctx: AppContext) {
         typeof acnHeadingRaw === 'number' && Number.isFinite(acnHeadingRaw)
           ? acnHeadingRaw
           : typeof acnHeadingRad === 'number' && Number.isFinite(acnHeadingRad)
-            ? (((acnHeadingRad * 180) / Math.PI) % 360 + 360) % 360
+            ? headingRadToNavDeg(acnHeadingRad)
             : 0;
 
       const probeAnalysis = evaluateCursorRfProbe(
@@ -544,7 +549,9 @@ export function initTerrainToolboxCoordinator(ctx: AppContext) {
           const e = sampleDemSafe(simCtx.terrainEngine, x, y).elevationM;
           return Number.isFinite(e) ? e : 0;
         },
-        state.tbProbePinnedP1
+        state.tbProbePinnedP1,
+        simCtx.rfConfig,
+        simCtx.envConfig
       );
       state.tbCursorProbeLive = probeAnalysis;
       updateProbeUiReadouts(probeAnalysis);
@@ -969,7 +976,7 @@ export function initTerrainToolboxCoordinator(ctx: AppContext) {
           : `${res.worstCriticalRainRateMmH.toFixed(1)} mm/h`;
       const kCrit = res.segments.find((s: { criticalKFactor: number | null }) => s.criticalKFactor !== null)?.criticalKFactor;
       const ladderHtml = (seg0?.rainSweep || [])
-        .map((p: { isOutage: boolean; rainRateMmH: number; modcodName: string }) => `<span class="tb-chip ${p.isOutage ? 'is-vermilion' : 'is-sage'}">${p.rainRateMmH}mm:${p.modcodName.split(' ')[0]}</span>`)
+        .map((p: { isOutage: boolean; rainRateMmH: number; modcodName: string }) => `<span class="tb-chip ${p.isOutage ? 'is-vermilion' : 'is-sage'}">${escapeHtml(String(p.rainRateMmH))}mm:${escapeHtml(String(p.modcodName).split(' ')[0])}</span>`)
         .join('');
 
       content.innerHTML = `
@@ -978,12 +985,12 @@ export function initTerrainToolboxCoordinator(ctx: AppContext) {
         <div class="tb-canvas-box"><canvas id="tb-transect-canvas" width="280" height="135" style="height:135px"></canvas></div>
         <div id="tb-transect-hover-readout" class="terrain-toolbox-status">Hover profile or map line to inspect samples.</div>
         <div class="tb-kv-grid">
-          <span>Worst Link</span><span>${link ? `${link.modcodName} · ${link.snrDb.toFixed(1)} dB (${link.bitrateMbps.toFixed(2)} Mbps)` : 'Unavailable'}</span>
+          <span>Worst Link</span><span>${link ? `${escapeHtml(link.modcodName)} · ${link.snrDb.toFixed(1)} dB (${link.bitrateMbps.toFixed(2)} Mbps)` : 'Unavailable'}</span>
           <span>Losses (FSPL/Diff/Rain)</span><span>${link ? `${link.fsplDb.toFixed(1)} / ${link.diffractionLossDb.toFixed(1)} / ${link.rainLossDb.toFixed(1)} dB` : '--'}</span>
           <span>Dominant Crest</span><span>${crest ? `${crest.latDeg.toFixed(4)}°, ${crest.lonDeg.toFixed(4)}° · ${crest.terrainMslM.toFixed(0)} m (ν=${crest.nu.toFixed(2)}, ${crest.fresnelIntrusionPct.toFixed(0)}% F₁)` : 'Clear'}</span>
           <span>Extra Height (Δh_B / Δh_uni)</span><span>+${res.minExtraHeightEndpointBM.toFixed(1)} m / +${res.minExtraHeightUniformM.toFixed(1)} m</span>
-          <span>Specular Multipath</span><span>${spec ? `${spec.risk} (ΔL=${spec.excessPathM.toFixed(2)} m, ΔΦ=${(spec.phaseDeltaRad % (2 * Math.PI)).toFixed(2)} rad)` : 'N/A'}</span>
-          <span>Critical k / Rain R_crit</span><span>${kCrit ? `k=${kCrit.toFixed(2)}` : 'Stable'} / ${rCritStr}</span>
+          <span>Specular Multipath</span><span>${spec ? `${escapeHtml(spec.risk)} (ΔL=${spec.excessPathM.toFixed(2)} m, ΔΦ=${(spec.phaseDeltaRad % (2 * Math.PI)).toFixed(2)} rad)` : 'N/A'}</span>
+          <span>Critical k / Rain R_crit</span><span>${kCrit ? `k=${kCrit.toFixed(2)}` : 'Stable'} / ${escapeHtml(rCritStr)}</span>
         </div>
         <div class="tb-ladder">${ladderHtml}</div>
         <div class="terrain-toolbox-row">
@@ -1492,10 +1499,10 @@ export function initTerrainToolboxCoordinator(ctx: AppContext) {
         ? state.terrainRegions
             .map(
               region => `
-        <div class="terrain-toolbox-region" data-region-id="${region.id}">
+        <div class="terrain-toolbox-region" data-region-id="${escapeAttr(region.id)}">
           <input type="checkbox" data-region-action="visibility" ${region.visible ? 'checked' : ''} title="Show or hide region">
-          <input type="color" data-region-action="color" value="${region.color}" title="Change region colour">
-          <button type="button" data-region-action="select" class="${region.id === state.tbSelectedRegionId ? 'active' : ''}">R${region.id} (${region.points.length})</button>
+          <input type="color" data-region-action="color" value="${escapeAttr(region.color)}" title="Change region colour">
+          <button type="button" data-region-action="select" class="${region.id === state.tbSelectedRegionId ? 'active' : ''}">R${escapeHtml(region.id)} (${region.points.length})</button>
           <button type="button" data-region-action="delete" title="Delete region">×</button>
         </div>`
             )

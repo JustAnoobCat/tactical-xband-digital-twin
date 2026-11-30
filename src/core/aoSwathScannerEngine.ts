@@ -20,6 +20,7 @@ import type { Position3D } from '../shared/types';
 import { EnvironmentConfig, RFConfig, SPEED_OF_LIGHT } from './config';
 import { LinkBudgetEngine } from './linkBudget';
 import { ACN_SECTOR_LABELS } from './antennaArray';
+import type { BiomeId } from './biomePhysics';
 import {
   SPEED_OF_LIGHT_M_S,
   DEFAULT_X_BAND_FREQ_HZ,
@@ -171,10 +172,14 @@ export function evaluateAoSwathAnalysis(
   gridResolution: number = 8,
   rfConfig?: RFConfig,
   envConfig?: EnvironmentConfig,
-  maskPolygon?: ReadonlyArray<RegionPoint2D>
+  maskPolygon?: ReadonlyArray<RegionPoint2D>,
+  biomeId?: BiomeId
 ): AoSwathAnalysisReport {
   const effRf = rfConfig ?? DEFAULT_AO_RF_CONFIG;
   const effEnv = envConfig ?? DEFAULT_AO_ENV_CONFIG;
+  const effKFactor = effEnv.effectiveEarthRadiusFactor > 0 ? effEnv.effectiveEarthRadiusFactor : DEFAULT_K_FACTOR;
+  const effWavelengthM = effRf.wavelengthM > 0 ? effRf.wavelengthM : DEFAULT_X_BAND_WAVELENGTH_M;
+  const hpbwAzDeg = effRf.acnSectorHpbwAzDeg > 0 ? effRf.acnSectorHpbwAzDeg : AO_LINK_BUDGET.hpbwAzDeg;
   const activeMask = maskPolygon && maskPolygon.length >= 3 ? maskPolygon : null;
   // 1. Swath Bounding Box & Dimensions
   const minX = Math.min(x1, x2);
@@ -242,6 +247,139 @@ export function evaluateAoSwathAnalysis(
   const NUM_RAY_STEPS = 16;
   const slopeDelta = Math.min(50.0, Math.max(1.0, Math.min(cellDx, cellDy) * 0.25));
 
+  const evaluateSingleAoCell = (
+    c: number,
+    r: number,
+    xc: number,
+    yc: number,
+    cMinX: number,
+    cMaxX: number,
+    cMinY: number,
+    cMaxY: number
+  ): IntermediateCell => {
+    const rawZc = getElevationAt(xc, yc);
+    const zc = Number.isFinite(rawZc) ? rawZc : 0.0;
+
+    // Local slope via central difference (guarded for non-finite DEM voids)
+    const zPx = getElevationAt(xc + slopeDelta, yc);
+    const zMx = getElevationAt(xc - slopeDelta, yc);
+    const zPy = getElevationAt(xc, yc + slopeDelta);
+    const zMy = getElevationAt(xc, yc - slopeDelta);
+    const dzX = (Number.isFinite(zPx) ? zPx : zc) - (Number.isFinite(zMx) ? zMx : zc);
+    const dzY = (Number.isFinite(zPy) ? zPy : zc) - (Number.isFinite(zMy) ? zMy : zc);
+    const grad = Math.hypot(dzX, dzY) / (2.0 * slopeDelta);
+    const slopeDeg = (Math.atan(grad) * 180.0) / Math.PI;
+
+    // Antenna phase center at 2.0 m AGL
+    const zAnt = zc + 2.0;
+    const dx = xAcn - xc;
+    const dy = yAcn - yc;
+    const dz = zAcn - zAnt;
+    const { horizDistM: dHorizM, slantDistM: d3dM } = computeSlantAndHorizDistance(dx, dy, dz);
+
+    // 16-Step Curved Earth Ray-Marching
+    let maxNu = -999.0;
+    let isRayBlocked = false;
+
+    for (let step = 1; step <= NUM_RAY_STEPS; step++) {
+      const u = step / NUM_RAY_STEPS;
+      const sM = u * dHorizM;
+      const sx = xc + u * dx;
+      const sy = yc + u * dy;
+      const zDem = getElevationAt(sx, sy);
+      if (!Number.isFinite(zDem)) {
+        continue;
+      }
+
+      // Curvature bulge along chord
+      const chordBulgeM = computeEarthBulgeM(sM, dHorizM - sM, effKFactor, DEFAULT_EARTH_RADIUS_M);
+      const effTerrainZ = zDem + chordBulgeM;
+      const rayZ = zAnt + u * dz;
+
+      if (effTerrainZ >= rayZ) {
+        isRayBlocked = true;
+      }
+
+      const intrusionM = effTerrainZ - rayZ;
+      const d1 = Math.max(1.0, sM);
+      const d2 = Math.max(1.0, dHorizM - sM);
+      const nu = intrusionM * Math.sqrt((2.0 / effWavelengthM) * (1.0 / d1 + 1.0 / d2));
+      if (nu > maxNu) {
+        maxNu = nu;
+      }
+    }
+
+    const diffLossDb = Math.max(
+      0.0,
+      isRayBlocked
+        ? computeP526DiffractionDb(maxNu)
+        : (maxNu > -0.78 ? computeP526DiffractionDb(maxNu) : 0.0)
+    );
+    const isLineOfSight = !isRayBlocked;
+
+    // Quad-Sector ACN Identification & Roll-Off Loss
+    const azFromAcnDeg = computeBearingDeg(-dx, -dy);
+    const bodyAzDeg = ((azFromAcnDeg - acnHeadingDeg) % 360.0 + 360.0) % 360.0;
+    const sectorIdx = Math.round(bodyAzDeg / 90.0) % 4;
+    const activeSectorId = (sectorIdx < 0 ? sectorIdx + 4 : sectorIdx) as 0 | 1 | 2 | 3;
+    const sectorBoresightDeg = activeSectorId * 90.0;
+    let offBoresightDeg = Math.abs(bodyAzDeg - sectorBoresightDeg);
+    if (offBoresightDeg > 180.0) {
+      offBoresightDeg = 360.0 - offBoresightDeg;
+    }
+    const azRatio = offBoresightDeg / hpbwAzDeg;
+    const rollOffLossDb = Math.min(12.0 * azRatio * azRatio, AO_LINK_BUDGET.maxRollOffDb);
+
+    // Canonical X-Band Link Budget Calculation via LinkBudgetEngine
+    const linkStatus = AO_LINK_ENGINE.evaluateLink({
+      nodeType: 'soldier',
+      slantRangeM: Math.max(1.0, d3dM),
+      diffractionLossDb: diffLossDb,
+      rf: effRf,
+      env: effEnv,
+      obstacleBlocked: false,
+      nodeAltM: zAnt,
+      acnAltM: zAcn,
+      customRxGainDbi: effRf.acnAntennaGainDbi - rollOffLossDb,
+      txX: xc,
+      txY: yc,
+      rxX: xAcn,
+      rxY: yAcn,
+      txAltAglM: 2.0,
+      biomeId,
+    });
+    const sinrDb = linkStatus.sinrDb ?? linkStatus.snrDb;
+    const selectedModcodName = linkStatus.modcodName;
+
+    // Zone Classification (canonical OUTAGE_SNR_FLOOR_DB = -1.5 dB)
+    let zoneClass: AoZoneClass;
+    if (sinrDb >= 12.0 && isLineOfSight) {
+      zoneClass = 'HIGH_RATE_LOS';
+    } else if (sinrDb >= -1.5) {
+      zoneClass = 'MARGINAL_DIFFRACTED';
+    } else {
+      zoneClass = 'DEAD_ZONE_OUTAGE';
+    }
+
+    return {
+      col: c,
+      row: r,
+      xM: xc,
+      yM: yc,
+      zMslM: zc,
+      slopeDeg,
+      isLineOfSight,
+      sinrDb,
+      diffLossDb,
+      modcodName: selectedModcodName,
+      zoneClass,
+      minX: cMinX,
+      maxX: cMaxX,
+      minY: cMinY,
+      maxY: cMaxY,
+    };
+  };
+
   for (let r = 0; r < N; r++) {
     const cMinY = minY + r * cellDy;
     const cMaxY = cMinY + cellDy;
@@ -256,173 +394,35 @@ export function evaluateAoSwathAnalysis(
         continue;
       }
 
-      const rawZc = getElevationAt(xc, yc);
-      const zc = Number.isFinite(rawZc) ? rawZc : 0.0;
-      sumElev += zc;
-
-      // Local slope via central difference (guarded for non-finite DEM voids)
-      const zPx = getElevationAt(xc + slopeDelta, yc);
-      const zMx = getElevationAt(xc - slopeDelta, yc);
-      const zPy = getElevationAt(xc, yc + slopeDelta);
-      const zMy = getElevationAt(xc, yc - slopeDelta);
-      const dzX = (Number.isFinite(zPx) ? zPx : zc) - (Number.isFinite(zMx) ? zMx : zc);
-      const dzY = (Number.isFinite(zPy) ? zPy : zc) - (Number.isFinite(zMy) ? zMy : zc);
-      const grad = Math.hypot(dzX, dzY) / (2.0 * slopeDelta);
-      const slopeDeg = (Math.atan(grad) * 180.0) / Math.PI;
-      sumSlope += slopeDeg;
-
-      // Antenna phase center at 2.0 m AGL
-      const zAnt = zc + 2.0;
-      const dx = xAcn - xc;
-      const dy = yAcn - yc;
-      const dz = zAcn - zAnt;
-      const { horizDistM: dHorizM, slantDistM: d3dM } = computeSlantAndHorizDistance(dx, dy, dz);
-      const effWavelengthM = effRf.wavelengthM > 0 ? effRf.wavelengthM : DEFAULT_X_BAND_WAVELENGTH_M;
-
-      // 16-Step Curved Earth Ray-Marching
-      let maxNu = -999.0;
-      let isRayBlocked = false;
-
-      for (let step = 1; step <= NUM_RAY_STEPS; step++) {
-        const u = step / NUM_RAY_STEPS;
-        const sM = u * dHorizM;
-        const sx = xc + u * dx;
-        const sy = yc + u * dy;
-        const zDem = getElevationAt(sx, sy);
-        if (!Number.isFinite(zDem)) {
-          continue;
-        }
-
-        // Curvature bulge along chord
-        const chordBulgeM = computeEarthBulgeM(sM, dHorizM - sM, DEFAULT_K_FACTOR, DEFAULT_EARTH_RADIUS_M);
-        const effTerrainZ = zDem + chordBulgeM;
-        const rayZ = zAnt + u * dz;
-
-        if (effTerrainZ >= rayZ) {
-          isRayBlocked = true;
-        }
-
-        const intrusionM = effTerrainZ - rayZ;
-        const d1 = Math.max(1.0, sM);
-        const d2 = Math.max(1.0, dHorizM - sM);
-        const nu = intrusionM * Math.sqrt((2.0 / effWavelengthM) * (1.0 / d1 + 1.0 / d2));
-        if (nu > maxNu) {
-          maxNu = nu;
-        }
-      }
-
-      const diffLossDb = Math.max(
-        0.0,
-        isRayBlocked
-          ? computeP526DiffractionDb(maxNu)
-          : (maxNu > -0.78 ? computeP526DiffractionDb(maxNu) : 0.0)
-      );
-      const isLineOfSight = !isRayBlocked;
-
-      // Quad-Sector ACN Identification & Roll-Off Loss
-      const azFromAcnDeg = computeBearingDeg(-dx, -dy);
-      const bodyAzDeg = ((azFromAcnDeg - acnHeadingDeg) % 360.0 + 360.0) % 360.0;
-      const sectorIdx = Math.round(bodyAzDeg / 90.0) % 4;
-      const activeSectorId = (sectorIdx < 0 ? sectorIdx + 4 : sectorIdx) as 0 | 1 | 2 | 3;
-      const sectorBoresightDeg = activeSectorId * 90.0;
-      let offBoresightDeg = Math.abs(bodyAzDeg - sectorBoresightDeg);
-      if (offBoresightDeg > 180.0) {
-        offBoresightDeg = 360.0 - offBoresightDeg;
-      }
-      const azRatio = offBoresightDeg / AO_LINK_BUDGET.hpbwAzDeg;
-      const rollOffLossDb = Math.min(12.0 * azRatio * azRatio, AO_LINK_BUDGET.maxRollOffDb);
-
-      // Canonical X-Band Link Budget Calculation via LinkBudgetEngine
-      const linkStatus = AO_LINK_ENGINE.evaluateLink({
-        nodeType: 'soldier',
-        slantRangeM: Math.max(1.0, d3dM),
-        diffractionLossDb: diffLossDb,
-        rf: effRf,
-        env: effEnv,
-        obstacleBlocked: false,
-        nodeAltM: zAnt,
-        acnAltM: zAcn,
-        customRxGainDbi: effRf.acnAntennaGainDbi - rollOffLossDb,
-        txX: xc,
-        txY: yc,
-        rxX: xAcn,
-        rxY: yAcn,
-      });
-      const sinrDb = linkStatus.sinrDb ?? linkStatus.snrDb;
-
-      sumSinr += sinrDb;
-      if (sinrDb < minSinr) minSinr = sinrDb;
-      if (sinrDb > maxSinr) maxSinr = sinrDb;
-
-      const selectedModcodName = linkStatus.modcodName;
-
-      // Zone Classification (canonical OUTAGE_SNR_FLOOR_DB = -1.5 dB)
-      let zoneClass: AoZoneClass;
-      if (sinrDb >= 12.0 && isLineOfSight) {
-        zoneClass = 'HIGH_RATE_LOS';
-      } else if (sinrDb >= -1.5) {
-        zoneClass = 'MARGINAL_DIFFRACTED';
-      } else {
-        zoneClass = 'DEAD_ZONE_OUTAGE';
-      }
-
-      const cellItem: IntermediateCell = {
-        col: c,
-        row: r,
-        xM: xc,
-        yM: yc,
-        zMslM: zc,
-        slopeDeg,
-        isLineOfSight,
-        sinrDb,
-        diffLossDb,
-        modcodName: selectedModcodName,
-        zoneClass,
-        minX: cMinX,
-        maxX: cMaxX,
-        minY: cMinY,
-        maxY: cMaxY,
-      };
+      const cellItem = evaluateSingleAoCell(c, r, xc, yc, cMinX, cMaxX, cMinY, cMaxY);
+      sumElev += cellItem.zMslM;
+      sumSlope += cellItem.slopeDeg;
+      sumSinr += cellItem.sinrDb;
+      if (cellItem.sinrDb < minSinr) minSinr = cellItem.sinrDb;
+      if (cellItem.sinrDb > maxSinr) maxSinr = cellItem.sinrDb;
 
       rawCells.push(cellItem);
 
-      if (!maxElevSample || zc > maxElevSample.zMslM) maxElevSample = cellItem;
-      if (!minElevSample || zc < minElevSample.zMslM) minElevSample = cellItem;
-      if (!worstSinrSample || sinrDb < worstSinrSample.sinrDb) worstSinrSample = cellItem;
+      if (!maxElevSample || cellItem.zMslM > maxElevSample.zMslM) maxElevSample = cellItem;
+      if (!minElevSample || cellItem.zMslM < minElevSample.zMslM) minElevSample = cellItem;
+      if (!worstSinrSample || cellItem.sinrDb < worstSinrSample.sinrDb) worstSinrSample = cellItem;
     }
   }
 
-  // Fallback if an extremely thin polygon missed every grid cell center: evaluate centroid
+  // Fallback if an extremely thin polygon missed every grid cell center: evaluate centroid through real RF physics
   if (rawCells.length === 0) {
     const xc = (minX + maxX) * 0.5;
     const yc = (minY + maxY) * 0.5;
-    const rawZc = getElevationAt(xc, yc);
-    const zc = Number.isFinite(rawZc) ? rawZc : 0.0;
-    const fallbackCell: IntermediateCell = {
-      col: 0,
-      row: 0,
-      xM: xc,
-      yM: yc,
-      zMslM: zc,
-      slopeDeg: 0,
-      isLineOfSight: true,
-      sinrDb: 12.0,
-      diffLossDb: 0,
-      modcodName: 'QPSK 1/2',
-      zoneClass: 'HIGH_RATE_LOS',
-      minX,
-      maxX,
-      minY,
-      maxY,
-    };
-    rawCells.push(fallbackCell);
-    sumElev = zc;
-    sumSinr = 12.0;
-    minSinr = 12.0;
-    maxSinr = 12.0;
-    maxElevSample = fallbackCell;
-    minElevSample = fallbackCell;
-    worstSinrSample = fallbackCell;
+    const centroidCell = evaluateSingleAoCell(0, 0, xc, yc, minX, maxX, minY, maxY);
+    rawCells.push(centroidCell);
+    sumElev = centroidCell.zMslM;
+    sumSlope = centroidCell.slopeDeg;
+    sumSinr = centroidCell.sinrDb;
+    minSinr = centroidCell.sinrDb;
+    maxSinr = centroidCell.sinrDb;
+    maxElevSample = centroidCell;
+    minElevSample = centroidCell;
+    worstSinrSample = centroidCell;
   }
 
   const totalCells = rawCells.length;

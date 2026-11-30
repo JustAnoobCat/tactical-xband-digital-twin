@@ -1186,6 +1186,19 @@ export class ThreeSceneManager {
 
     // 4. Abstract tactical datum grid covering 1,200 km theater at adaptive terrain base MSL
     const dynamicDatumZ = computeDynamicSkirtBaseMslM(this.cachedTerrainData.minElevationM);
+    const footprintOutline = this.placeholderGroup.getObjectByName('demFootprintOutline');
+    if (footprintOutline instanceof THREE.Line && this.cachedTerrainData.bounds) {
+      const b = this.cachedTerrainData.bounds;
+      const posAttr = footprintOutline.geometry.getAttribute('position');
+      if (posAttr instanceof THREE.BufferAttribute && posAttr.count >= 5) {
+        posAttr.setXYZ(0, b.minX, b.minY, dynamicDatumZ);
+        posAttr.setXYZ(1, b.maxX, b.minY, dynamicDatumZ);
+        posAttr.setXYZ(2, b.maxX, b.maxY, dynamicDatumZ);
+        posAttr.setXYZ(3, b.minX, b.maxY, dynamicDatumZ);
+        posAttr.setXYZ(4, b.minX, b.minY, dynamicDatumZ);
+        posAttr.needsUpdate = true;
+      }
+    }
     this.datumGrid = buildTacticalDatumGrid(
       dynamicDatumZ,
       600000.0,

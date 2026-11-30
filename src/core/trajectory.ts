@@ -719,11 +719,35 @@ export class WaypointTrajectoryEngine implements ACNTrajectory {
     return Object.freeze(result.map(p => Object.freeze(p)));
   }
 
-  /** Segment starts derived from the same chord-length table used for timing. */
+  /** Segment starts derived from the same chord-length and kinematics table used for timing. */
   public getSegmentBoundaryTimesS(): number[] {
-    return this.samples
-      .filter(sample => sample.u === 0)
-      .map(sample => this.flightConfig.loiterSpeedMps > 0 ? sample.distanceM / this.flightConfig.loiterSpeedMps : 0);
+    const snap = this.kinematics.getSnapshot();
+    const boundarySamples = this.samples.filter(sample => sample.u === 0);
+    return boundarySamples.map(sample => {
+      const targetS = sample.distanceM;
+      // Uniform speed fast-path (preserves exact division when steady-state)
+      if (Math.abs(snap.v0Mps - snap.targetSpeedMps) < 1e-9 && snap.s0M === 0 && snap.t0S === 0) {
+        return snap.targetSpeedMps > 0 ? targetS / snap.targetSpeedMps : 0;
+      }
+      // Exact inverse integration from kinematics snapshot
+      const dsNeeded = targetS - (snap.s0M % this.totalLengthM);
+      const dsPos = dsNeeded >= 0 ? dsNeeded : dsNeeded + this.totalLengthM;
+      const v0 = snap.v0Mps;
+      const vt = snap.targetSpeedMps;
+      if (Math.abs(v0 - vt) < 1e-9) {
+        return vt > 0 ? snap.t0S + dsPos / vt : snap.t0S;
+      }
+      const accel = v0 < vt ? snap.accelLimitMps2 : -snap.decelLimitMps2;
+      const tRamp = (vt - v0) / accel;
+      const dsRamp = v0 * tRamp + 0.5 * accel * tRamp * tRamp;
+      if (dsPos <= dsRamp + 1e-9) {
+        const disc = Math.max(0, v0 * v0 + 2 * accel * dsPos);
+        const dt = (-v0 + Math.sqrt(disc)) / accel;
+        return snap.t0S + Math.max(0, dt);
+      }
+      const dtConst = vt > 0 ? (dsPos - dsRamp) / vt : 0;
+      return snap.t0S + tRamp + dtConst;
+    });
   }
 }
 
@@ -1454,6 +1478,10 @@ export function evaluateFlightPlanProfile(
     const ay = (pNext[1] - 2.0 * pNow[1] + pPrev[1]) / (dt * dt);
 
     const vHorizSq = vx * vx + vy * vy;
+    const rawCurSpeed = typeof (traj as any).getCurrentSpeed === 'function'
+      ? Number((traj as any).getCurrentSpeed(tS))
+      : V;
+    const vInstSq = Number.isFinite(rawCurSpeed) && rawCurSpeed > 1e-3 ? rawCurSpeed * rawCurSpeed : vHorizSq;
     let kappa = 0.0;
     let bankDeg = 0.0;
 
@@ -1462,7 +1490,7 @@ export function evaluateFlightPlanProfile(
       kappa = cross / Math.pow(vHorizSq, 1.5);
       if (Number.isFinite(kappa)) {
         if (kappa > maxCurvature) maxCurvature = kappa;
-        const tanPhi = (V * V * kappa) / G_CONST;
+        const tanPhi = (vInstSq * kappa) / G_CONST;
         bankDeg = (180.0 / Math.PI) * Math.atan(tanPhi);
         bankDeg = Math.round(bankDeg * 10) / 10;
       }
@@ -1482,13 +1510,13 @@ export function evaluateFlightPlanProfile(
     });
   }
 
-  // Minimum turn radius: R_min = V^2 / (g * tan(max|phi|))
+  // Minimum turn radius: R_min = 1 / maxCurvature (derived directly from geometry) or V^2 / (g * tan(max|phi|))
   let minTurnRadiusM = Number.POSITIVE_INFINITY;
-  if (peakBankAngleDeg > 1e-4) {
+  if (maxCurvature > 1e-9) {
+    minTurnRadiusM = Math.round(1.0 / maxCurvature);
+  } else if (peakBankAngleDeg > 1e-4) {
     const tanPeak = Math.tan((peakBankAngleDeg * Math.PI) / 180.0);
     minTurnRadiusM = Math.round((V * V) / (G_CONST * tanPeak));
-  } else if (maxCurvature > 1e-9) {
-    minTurnRadiusM = Math.round(1.0 / maxCurvature);
   }
 
   // 12 route samples for LoS coverage estimation

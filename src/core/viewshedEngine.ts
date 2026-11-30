@@ -266,7 +266,17 @@ export class PolarViewshedEngine {
     );
 
     const activeSectorId = sectorEval.activeSectorId;
-    const jammerDbm = options?.jammerInterferenceBySector?.[activeSectorId];
+    let jammerDbm = options?.jammerInterferenceBySector?.[activeSectorId];
+    if (jammerDbm === undefined && env.jammerEnabled && env.jammerPosEnu) {
+      const jPos = env.jammerPosEnu;
+      const dJamM = Math.max(Math.hypot(acnPos[0] - jPos[0], acnPos[1] - jPos[1], acnPos[2] - jPos[2]), 1.0);
+      const jObs = terrain.evaluateTerrainObstruction(jPos, acnPos, rf, env, 300.0);
+      const jDiffDb = jObs.obstacleBlocked ? 35.0 : (Number.isFinite(jObs.diffractionLossDb) ? jObs.diffractionLossDb! : 0.0);
+      const jFsplDb = LinkBudgetEngine.computeFsplDb(dJamM, rf.carrierFrequencyHz, rf.speedOfLight);
+      const jSectorEval = this.antennaEngine.evaluateNodeSector(-999, acnPos, acnVel, jPos, rf.acnAntennaGainDbi, false, attitude);
+      const jRxGainDbi = jSectorEval.allSectorGainsDbi[activeSectorId];
+      jammerDbm = (env.jammerEirpDbm ?? 50.0) + jRxGainDbi - (jFsplDb + jDiffDb);
+    }
     const nodeType = options?.nodeType ?? 'soldier';
     const customTxPowerDbm = options?.customTxPowerDbm;
 
@@ -440,7 +450,7 @@ export class PolarViewshedEngine {
     const pNoiseW = rf.boltzmannConstant * tSysK * rf.channelBandwidthHz;
     const pNoiseDbm = 10.0 * Math.log10(Math.max(pNoiseW, 1e-24) * 1000.0);
 
-    // Contested EW Jammer interference coupling into active sector (legacy global or multi-equipment EW)
+    // Contested EW Jammer interference coupling into active sector (multi-equipment EW or legacy global jammer)
     let pNoiseAndInterferenceDbm = pNoiseDbm;
     const hasFiniteSectorJammer =
       jammerInterferenceBySector !== undefined &&
@@ -452,6 +462,24 @@ export class PolarViewshedEngine {
         const pJammerMw = Math.pow(10.0, jammerInterferenceDbm / 10.0);
         pNoiseAndInterferenceDbm = 10.0 * Math.log10(pNoiseMw + pJammerMw);
       }
+    } else if (env.jammerEnabled && env.jammerPosEnu) {
+      const jPos = env.jammerPosEnu;
+      const dJamM = Math.max(Math.hypot(acnPos[0] - jPos[0], acnPos[1] - jPos[1], acnPos[2] - jPos[2]), 1.0);
+      const jObs = terrain.evaluateTerrainObstruction(jPos, acnPos, rf, env, 300.0);
+      const jDiffDb = jObs.obstacleBlocked ? 35.0 : (Number.isFinite(jObs.diffractionLossDb) ? jObs.diffractionLossDb! : 0.0);
+      const jFsplDb = LinkBudgetEngine.computeFsplDb(dJamM, rf.carrierFrequencyHz, rf.speedOfLight);
+      const jBodyLos = worldLosToBodyFrame(
+        jPos[0] - acnPos[0],
+        jPos[1] - acnPos[1],
+        jPos[2] - acnPos[2],
+        { headingDeg: acnHeadingDeg, pitchDeg: acnPitchDeg, rollDeg: acnBankDeg }
+      );
+      const jOffAzDeg = QuadSectorAntennaEngine.wrapSignedDeg(jBodyLos.bodyAzimuthDeg - activeSectorId * 90);
+      const jAttenDb = this.antennaEngine.computeSectorAttenuationDb(jOffAzDeg, jBodyLos.bodyElevationDeg);
+      const jRxDbm = (env.jammerEirpDbm ?? 50.0) + (rf.acnAntennaGainDbi - jAttenDb) - (jFsplDb + jDiffDb);
+      const pNoiseMw = Math.pow(10.0, pNoiseDbm / 10.0);
+      const pJammerMw = Math.pow(10.0, jRxDbm / 10.0);
+      pNoiseAndInterferenceDbm = 10.0 * Math.log10(pNoiseMw + pJammerMw);
     }
 
     return prxDbm - pNoiseAndInterferenceDbm;
@@ -927,13 +955,15 @@ export class PolarViewshedEngine {
           );
           const totalLossDb = fsplDb + diffLossDb + gasLossDb + rainLossDb + rf.cableLossDb + rf.implementationMarginDb;
 
-          // Quad-sector body-frame elevation & azimuth roll-off aligned with QuadSectorAntennaEngine (90 deg az x 65 deg el, 16 dBi peak)
-          const horizD = Math.max(Math.hypot(dx, dy), 1.0);
-          const elevDeg = (Math.atan2(dz, horizD) * 180.0) / Math.PI; // negative below ACN
-          const acnHeadingRad = Math.atan2(acnVel[0], acnVel[1]);
-          const targetAzRad = Math.atan2(dx, dy);
-          let bodyAzDeg = (((targetAzRad - acnHeadingRad) * 180.0) / Math.PI) % 360.0;
-          if (bodyAzDeg < 0) bodyAzDeg += 360.0;
+          // Quad-sector 3D body-frame azimuth & elevation roll-off matching QuadSectorAntennaEngine (heading + pitch + bank)
+          const att = this.antennaEngine.computeAcnAttitude(acnVel);
+          const bodyLos = worldLosToBodyFrame(dx, dy, dz, {
+            headingDeg: att.headingDeg,
+            pitchDeg: att.pitchDeg,
+            rollDeg: att.bankDeg,
+          });
+          const bodyAzDeg = bodyLos.bodyAzimuthDeg;
+          const elevDeg = bodyLos.bodyElevationDeg;
           const nearestSectorCenter = (Math.round(bodyAzDeg / 90.0) * 90.0) % 360.0;
           const offAzDeg = QuadSectorAntennaEngine.wrapSignedDeg(bodyAzDeg - nearestSectorCenter);
           const downtiltDeg = rf.acnSectorDowntiltDeg ?? -15.0;

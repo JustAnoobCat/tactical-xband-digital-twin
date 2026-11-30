@@ -33,6 +33,12 @@
 import { LinkBudgetEngine, MODCOD_TABLE } from './linkBudget';
 import { EnvironmentConfig, NodeType, RFConfig } from './config';
 import type { Position3D } from '../shared/types';
+import {
+  THEATER_BIOMES,
+  computeGoldhirshDustAttenuationDb,
+  computeItuR833VegetationLossDb,
+  type BiomeId,
+} from './biomePhysics';
 import { normalizeObstacle, footprintInterval, obstacleContainsPoint, obstacleSurfaceHeight, ObstacleField, type Obstacle } from './obstacles';
 import { wasmFindWalkablePathAStar } from './wasmPhysicsBridge';
 import {
@@ -1038,6 +1044,15 @@ export interface FastLinkSinrResult {
   readonly horizDistM: number;
 }
 
+export interface FastLinkSinrOptions {
+  readonly kFactor?: number;
+  readonly rainRateMmH?: number;
+  readonly biomeId?: BiomeId;
+  readonly txAltAglM?: number;
+  readonly rxAltAglM?: number;
+  readonly maxDiffLossDb?: number;
+}
+
 export function evaluateFastLinkSinr(
   posA: Position3D,
   posB: Position3D,
@@ -1047,7 +1062,8 @@ export function evaluateFastLinkSinr(
   rxGainDbi: number = AI_LINK_BUDGET_CONSTANTS.rxGainDbi,
   rfFreqHz: number = DEFAULT_AI_RF_FREQ_HZ,
   numRaySteps: number = 10,
-  channelBandwidthHz: number = AI_LINK_BUDGET_CONSTANTS.channelBandwidthHz
+  channelBandwidthHz: number = AI_LINK_BUDGET_CONSTANTS.channelBandwidthHz,
+  options?: FastLinkSinrOptions
 ): FastLinkSinrResult {
   const dx = posB[0] - posA[0];
   const dy = posB[1] - posA[1];
@@ -1055,6 +1071,8 @@ export function evaluateFastLinkSinr(
   const horizDistM = Math.hypot(dx, dy);
   const slantDistM = Math.hypot(horizDistM, dz);
   const wavelengthM = SPEED_OF_LIGHT_M_S / rfFreqHz;
+  const effKFactor = options?.kFactor && options.kFactor > 0 ? options.kFactor : DEFAULT_AI_K_FACTOR;
+  const maxDiffCapDb = options?.maxDiffLossDb && options.maxDiffLossDb > 0 ? options.maxDiffLossDb : 50.0;
 
   let isLoS = true;
   let maxNu = -999.0;
@@ -1070,7 +1088,7 @@ export function evaluateFastLinkSinr(
       continue;
     }
 
-    const chordBulgeM = computeEarthBulgeM(sM, horizDistM - sM, DEFAULT_AI_K_FACTOR, DEFAULT_AI_EARTH_RADIUS_M);
+    const chordBulgeM = computeEarthBulgeM(sM, horizDistM - sM, effKFactor, DEFAULT_AI_EARTH_RADIUS_M);
     const effTerrainZ = zDem + chordBulgeM;
     const rayZ = posA[2] + u * dz;
 
@@ -1088,12 +1106,45 @@ export function evaluateFastLinkSinr(
   }
 
   const diffLossDb = maxNu > -0.78
-    ? Math.min(50.0, computeKnifeEdgeDiffractionLossDb(maxNu))
+    ? Math.min(maxDiffCapDb, computeKnifeEdgeDiffractionLossDb(maxNu))
     : 0.0;
 
-  const slantRangeKm = Math.max(0.01, slantDistM / 1000.0);
   const fsplDb = computeFsplDb(slantDistM, rfFreqHz, SPEED_OF_LIGHT_M_S);
   const gasLossDb = LinkBudgetEngine.computeGaseousAttenuationDb(slantDistM, posA[2], posB[2], rfFreqHz);
+  const rainRateMmH = options?.rainRateMmH ?? 0.0;
+  const biomeDef = options?.biomeId ? THEATER_BIOMES[options.biomeId] : undefined;
+  const freezingIsothermM = biomeDef?.freezingIsothermM ?? 4800.0;
+  const rainLossDb = rainRateMmH > 0
+    ? LinkBudgetEngine.computeRainAttenuationDb(
+        slantDistM,
+        new EnvironmentConfig({ rainRateMmH }),
+        posA[2],
+        posB[2],
+        freezingIsothermM,
+        rfFreqHz
+      )
+    : 0.0;
+  let biomeExtraLossDb = 0.0;
+  if (biomeDef && options?.biomeId) {
+    const freqGhz = rfFreqHz / 1e9;
+    const sinElev = Math.max(Math.abs(dz) / Math.max(1.0, slantDistM), 0.15);
+    const txAglM = options.txAltAglM ?? 2.0;
+    const rxAglM = options.rxAltAglM ?? Math.max(2.0, posB[2] - posA[2]);
+    biomeExtraLossDb += computeGoldhirshDustAttenuationDb(
+      freqGhz,
+      slantDistM / 1000.0,
+      biomeDef.defaultDustVisibilityKm,
+      Math.max(0, txAglM),
+      Math.max(0, rxAglM)
+    );
+    const foliageRegime = options.biomeId === 'tropical_jungle' ? 'tropical-dense' : 'temperate-woodland';
+    biomeExtraLossDb += computeItuR833VegetationLossDb(
+      freqGhz,
+      biomeDef.defaultFoliageDepthM,
+      foliageRegime,
+      sinElev
+    );
+  }
   const cableLossDb = AI_LINK_BUDGET_CONSTANTS.cableLossDb ?? 3.0;
   const implMarginDb = AI_LINK_BUDGET_CONSTANTS.implMarginDb ?? 2.0;
   const effBwHz = Number.isFinite(channelBandwidthHz) && channelBandwidthHz > 0
@@ -1104,7 +1155,7 @@ export function evaluateFastLinkSinr(
     AI_LINK_BUDGET_CONSTANTS.noiseFigureDb
   );
 
-  const pRxDbm = txPowerDbm + txGainDbi + rxGainDbi - fsplDb - diffLossDb - gasLossDb - cableLossDb - implMarginDb;
+  const pRxDbm = txPowerDbm + txGainDbi + rxGainDbi - fsplDb - diffLossDb - gasLossDb - rainLossDb - biomeExtraLossDb - cableLossDb - implMarginDb;
   const sinrDb = Math.max(-25.0, Math.min(35.0, pRxDbm - noisePowerDbm));
 
   return {

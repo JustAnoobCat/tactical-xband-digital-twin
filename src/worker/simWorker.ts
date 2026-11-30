@@ -1911,10 +1911,17 @@ export class SimulationWorkerManager {
   private stepTransportAbrLoop(): void {
     if (!this.enableTransportAbr) return;
 
+    const activeLinks =
+      this.schedulerMode === 'tac_tad'
+        ? (this.linkStatusesTac.size > 0 ? this.linkStatusesTac : this.linkStatuses)
+        : this.schedulerMode === 'static'
+          ? (this.linkStatusesStatic.size > 0 ? this.linkStatusesStatic : this.linkStatuses)
+          : (this.linkStatusesReactive.size > 0 ? this.linkStatusesReactive : this.linkStatuses);
+
     for (let i = 0; i < this.nodesTac.length; i++) {
       const node = this.nodesTac[i];
       const nid = node.nodeId;
-      const ls = this.linkStatuses.get(nid);
+      const ls = activeLinks.get(nid) ?? this.linkStatuses.get(nid);
 
       const aimdState = this.aimdStateByNode.get(nid) ?? createInitialAimdState(4, 32);
       const abrState = this.abrStateByNode.get(nid) ?? createInitialAbrState(2);
@@ -1952,6 +1959,7 @@ export class SimulationWorkerManager {
         queueFillRatio,
         slantRangeM: ls?.slantRangeM ?? 0,
         speedOfLight: SPEED_OF_LIGHT,
+        tdmaFrameDurationMs: this.tdmaConfig.frameDurationMs,
       });
 
       this.aimdStateByNode.set(nid, stepRes.nextAimd);
@@ -1979,7 +1987,7 @@ export class SimulationWorkerManager {
       eccmMode: this.eccmMode, enableMvdrNullSteering: this.enableMvdrNullSteering,
       enableAdversaryEsmModel: this.enableAdversaryEsmModel, gnssSpoofingRateUsPerSec: this.gnssSpoofingRateUsPerSec,
       enableAntiSpoofHoldover: this.enableAntiSpoofHoldover, gnssSpoofElapsedSec: this.gnssSpoofElapsedSec,
-      tdmaConfig: this.tdmaConfig, carrierFrequencyHz: this.rfConfig.carrierFrequencyHz,
+      tdmaConfig: this.tdmaConfig, activeNodeCount: this.nodesTac.length, carrierFrequencyHz: this.rfConfig.carrierFrequencyHz,
       jammerShieldLossDb: this.jammerShieldLossDb, liveMeanProcessingGainDb: this.liveMeanProcessingGainDb,
       liveMeanSpatialNullRejectionDb: this.liveMeanSpatialNullRejectionDb, liveMeanEffectiveJammerPowerDbm: this.liveMeanEffectiveJammerPowerDbm,
       liveRawJammerPowerDbm: this.liveRawJammerPowerDbm, liveJammerSuppressed: this.liveJammerSuppressed,

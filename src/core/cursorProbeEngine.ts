@@ -12,7 +12,8 @@
 
 import { EnvironmentConfig, RFConfig, SPEED_OF_LIGHT } from './config';
 import { LinkBudgetEngine } from './linkBudget';
-import { ACN_SECTOR_LABELS } from './antennaArray';
+import { ACN_SECTOR_LABELS, worldLosToBodyFrame } from './antennaArray';
+import type { BiomeId } from './biomePhysics';
 import {
   SPEED_OF_LIGHT_M_S,
   DEFAULT_X_BAND_FREQ_HZ,
@@ -184,6 +185,14 @@ export function computeP526DiffractionDb(nu: number): number {
  * Evaluates the instantaneous CAD/STK-grade RF link, horizon mask clearance,
  * quad-sector antenna coupling, and 360° polar skyline between a cursor probe antenna and ACN.
  */
+export interface CursorProbeEvaluationOptions {
+  readonly biomeId?: BiomeId;
+  readonly txAltAglM?: number;
+  readonly rxAltAglM?: number;
+  readonly acnPitchDeg?: number;
+  readonly acnBankDeg?: number;
+}
+
 export function evaluateCursorRfProbe(
   probePosEnu: { x?: number; y?: number; xM?: number; yM?: number } | [number, number],
   mastHeightM: number,
@@ -193,6 +202,7 @@ export function evaluateCursorRfProbe(
   pinnedRef?: PinnedProbeReference | CursorProbeAnalysis | null,
   rfConfig?: RFConfig,
   envConfig?: EnvironmentConfig,
+  options?: CursorProbeEvaluationOptions,
 ): CursorProbeAnalysis {
   // 1. Resolve probe position and antenna height
   const xP = Array.isArray(probePosEnu)
@@ -205,6 +215,8 @@ export function evaluateCursorRfProbe(
   const effRf = rfConfig ?? DEFAULT_PROBE_RF_CONFIG;
   const effEnv = envConfig ?? DEFAULT_PROBE_ENV_CONFIG;
   const effWavelengthM = effRf.wavelengthM > 0 ? effRf.wavelengthM : DEFAULT_X_BAND_WAVELENGTH_M;
+  const effKFactor = effEnv.effectiveEarthRadiusFactor > 0 ? effEnv.effectiveEarthRadiusFactor : DEFAULT_K_FACTOR;
+  const effEarthRadiusM = effKFactor * DEFAULT_EARTH_RADIUS_M;
 
   const rawGroundZ = getElevationAt(xP, yP);
   const zGround = Number.isFinite(rawGroundZ) ? rawGroundZ : 0.0;
@@ -254,8 +266,8 @@ export function evaluateCursorRfProbe(
       continue;
     }
 
-    // 4/3 Earth curvature bulge along chord & effective terrain elevation
-    const chordBulgeM = computeEarthBulgeM(sM, dHorizM - sM, DEFAULT_K_FACTOR, DEFAULT_EARTH_RADIUS_M);
+    // Parameterized effective Earth curvature bulge along chord & effective terrain elevation
+    const chordBulgeM = computeEarthBulgeM(sM, dHorizM - sM, effKFactor, DEFAULT_EARTH_RADIUS_M);
     const effTerrainZ = zDem + chordBulgeM;
     const rayZ = zAnt + u * dz;
     const clearanceM = rayZ - effTerrainZ;
@@ -294,9 +306,18 @@ export function evaluateCursorRfProbe(
   const blockingRidgePeak = isLos ? null : dominantPeakSample;
 
   // 5. Serving ACN Quadrant Sector (S0..S3) & ITU-R F.1336 Roll-Off Loss
-  // Azimuth from ACN towards probe
+  const pitchDeg = options?.acnPitchDeg ?? 0.0;
+  const bankDeg = options?.acnBankDeg ?? 0.0;
   const azFromAcnDeg = computeBearingDeg(-dx, -dy);
-  const bodyAzDeg = ((azFromAcnDeg - acnHeadingDeg) % 360.0 + 360.0) % 360.0;
+  let bodyAzDeg = ((azFromAcnDeg - acnHeadingDeg) % 360.0 + 360.0) % 360.0;
+  if (Math.abs(pitchDeg) > 1e-4 || Math.abs(bankDeg) > 1e-4) {
+    const bodyLos = worldLosToBodyFrame(-dx, -dy, -dz, {
+      headingDeg: acnHeadingDeg,
+      pitchDeg,
+      bankDeg,
+    });
+    bodyAzDeg = bodyLos.bodyAzimuthDeg;
+  }
 
   // Quad sector assignment: S0=0° FWD, S1=90° STBD, S2=180° AFT, S3=270° PORT
   const sectorIdx = Math.round(bodyAzDeg / 90.0) % 4;
@@ -309,8 +330,9 @@ export function evaluateCursorRfProbe(
     offBoresightDeg = 360.0 - offBoresightDeg;
   }
 
-  // ITU-R F.1336 azimuthal pattern attenuation
-  const azRatio = offBoresightDeg / PROBE_LINK_BUDGET.hpbwAzDeg;
+  // ITU-R F.1336 azimuthal pattern attenuation using active sector HPBW
+  const hpbwAzDeg = effRf.acnSectorHpbwAzDeg > 0 ? effRf.acnSectorHpbwAzDeg : PROBE_LINK_BUDGET.hpbwAzDeg;
+  const azRatio = offBoresightDeg / hpbwAzDeg;
   const rollOffLossDb = Math.min(12.0 * azRatio * azRatio, PROBE_LINK_BUDGET.maxRollOffDb);
 
   // 6. Canonical Link Budget Calculation via LinkBudgetEngine (includes grazing diffraction -0.78 < nu < 0)
@@ -329,6 +351,9 @@ export function evaluateCursorRfProbe(
     txY: yP,
     rxX: xAcn,
     rxY: yAcn,
+    txAltAglM: options?.txAltAglM ?? hMast,
+    rxAltAglM: options?.rxAltAglM,
+    biomeId: options?.biomeId,
   });
 
   const fsplDb = linkStatus.fsplDb;
@@ -343,7 +368,7 @@ export function evaluateCursorRfProbe(
   const NUM_SKYLINE_AZ = 16;
   const SKYLINE_RADIUS_M = 8000.0;
   const SKYLINE_RADIAL_STEPS = 8;
-  const elToAcnTrueDeg = (Math.atan2(dz - (dHorizM * dHorizM) / (2.0 * DEFAULT_R_EFF_M), Math.max(dHorizM, 1.0)) * 180.0) / Math.PI;
+  const elToAcnTrueDeg = (Math.atan2(dz - (dHorizM * dHorizM) / (2.0 * effEarthRadiusM), Math.max(dHorizM, 1.0)) * 180.0) / Math.PI;
   const skylineThresholdDeg = Math.max(elToAcnTrueDeg, 8.0);
   let clearSectorCount = 0;
 
@@ -360,7 +385,7 @@ export function evaluateCursorRfProbe(
       const sampleY = yP + distM * cosAz;
       const zSample = getElevationAt(sampleX, sampleY);
 
-      const bulgeM = (distM * distM) / (2.0 * DEFAULT_R_EFF_M);
+      const bulgeM = (distM * distM) / (2.0 * effEarthRadiusM);
       const angleDeg = (Math.atan2(zSample - bulgeM - zAnt, distM) * 180.0) / Math.PI;
       if (angleDeg > maxAzMaskDeg) {
         maxAzMaskDeg = angleDeg;

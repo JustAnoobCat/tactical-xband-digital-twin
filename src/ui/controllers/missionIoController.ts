@@ -1011,7 +1011,7 @@ export function initMissionIoController(deps?: MissionIoControllerDeps): Mission
     let qosReport: QosNetworkSlaReport | null = null;
     if (hasFrame) {
       try {
-        qosReport = evaluate5QiBearerSlaMetrics(nodes, allocs);
+        qosReport = evaluate5QiBearerSlaMetrics(nodes, allocs, Number.isFinite(simTimeS) ? simTimeS : undefined);
       } catch {
         qosReport = null;
       }

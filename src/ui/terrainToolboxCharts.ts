@@ -461,7 +461,7 @@ export function encodeViewshedRgba(
         continue;
       }
       const distM = rNorm * viewshed.radiusM;
-      const rIdx = Math.min(viewshed.nRings - 1, Math.max(0, Math.floor(distM / viewshed.stepM)));
+      const rIdx = Math.min(viewshed.nRings - 1, Math.max(0, Math.round(distM / viewshed.stepM - 1)));
       const azDeg = ((Math.atan2(nx, ny) * 180) / Math.PI + 360) % 360;
       const azIdx = Math.floor(azDeg / azStepDeg) % viewshed.nAzimuths;
       const st = viewshed.statusGrid[azIdx * viewshed.nRings + rIdx];
@@ -587,7 +587,7 @@ export function sampleProbeSignalAtWorldPoint(
   const azFloat = azDeg / azStepDeg;
   const rFloat = Math.max(0, distM / viewshed.stepM - 1);
   const azIdx = Math.floor(azFloat) % viewshed.nAzimuths;
-  const rIdx = Math.min(viewshed.nRings - 1, Math.max(0, Math.floor(distM / viewshed.stepM)));
+  const rIdx = Math.min(viewshed.nRings - 1, Math.max(0, Math.round(distM / viewshed.stepM - 1)));
   const status = viewshed.statusGrid[azIdx * viewshed.nRings + rIdx] ?? 0;
   if (status === 0) return null;
 

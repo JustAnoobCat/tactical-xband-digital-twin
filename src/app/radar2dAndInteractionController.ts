@@ -10,6 +10,7 @@ import { cartesianToGeodetic } from '../core/geodesy.ts';
 import { obstacleContainsPoint } from '../core/obstacles.ts';
 import { resolveSpatialCanvasTarget } from '../ui/obstacleEditorState.ts';
 import { snapPointToAngleIncrement } from '../core/geodeticRulerEngine.ts';
+import { headingRadToNavDeg } from '../core/kinematicPathSmoother.ts';
 import { evaluateCursorRfProbe } from '../core/cursorProbeEngine.ts';
 import { constrainSquareRegion } from '../core/aoSwathScannerEngine.ts';
 import { snapBarrierAngle } from '../core/cadObstacleSlicerEngine.ts';
@@ -454,7 +455,10 @@ export function initRadar2dAndInteractionController(ctx: AppContext) {
         velX: acnVelX,
         velY: acnVelY,
         acnHeadingDeg: frame.acn_heading_deg,
-        headingRad: acn?.heading_rad,
+        headingRad:
+          typeof acn?.heading_rad === 'number' && Number.isFinite(acn.heading_rad)
+            ? Math.PI / 2 - acn.heading_rad
+            : undefined,
       }) - mapBearingDeg;
 
     const advisor = frame.relay_advisor;
@@ -1607,7 +1611,7 @@ export function initRadar2dAndInteractionController(ctx: AppContext) {
           typeof acnHeadingRaw === 'number' && Number.isFinite(acnHeadingRaw)
             ? acnHeadingRaw
             : typeof acnHeadingRad === 'number' && Number.isFinite(acnHeadingRad)
-              ? (((acnHeadingRad * 180) / Math.PI) % 360 + 360) % 360
+              ? headingRadToNavDeg(acnHeadingRad)
               : 0;
 
         state.tbCursorProbeLive = evaluateCursorRfProbe(
@@ -1619,7 +1623,9 @@ export function initRadar2dAndInteractionController(ctx: AppContext) {
             const e = sampleDemSafe(mainTerrainEngine, x, y).elevationM;
             return Number.isFinite(e) ? e : 0;
           },
-          state.tbProbePinnedP1
+          state.tbProbePinnedP1,
+          simCtx.rfConfig,
+          simCtx.envConfig
         );
         actions.updateProbeUiReadouts(state.tbCursorProbeLive);
         drawRadar();

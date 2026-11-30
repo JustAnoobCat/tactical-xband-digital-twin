@@ -12,6 +12,7 @@ import type {
 } from '../shared/workerProtocol.ts';
 import type { Position3D } from '../shared/types.ts';
 import { dissectTdmaSlotAllocation } from '../core/pduDissector.ts';
+import { headingRadToNavDeg } from '../core/kinematicPathSmoother.ts';
 import { classifyLinkCommunicationStatus } from '../core/linkStatusClassifier.ts';
 import { getStatusBadgeInfo } from '../ui/mapLinkStyles.ts';
 import { summarizeProfileStatus, renderTerrainProfileViewport } from '../ui/linkProfileViewport.ts';
@@ -831,7 +832,7 @@ export function initScientificScopesAndTimelineController(ctx: AppContext): void
                 altitude_msl_m: snap.acn.altitudeMslM,
                 position_m: [snap.acn.posX, snap.acn.posY, snap.acn.altitudeMslM],
                 heading_rad: snap.acn.headingRad,
-                heading_deg: (snap.acn.headingRad * 180) / Math.PI,
+                heading_deg: headingRadToNavDeg(snap.acn.headingRad),
                 flight_path: state.latestTelemetry?.acn_telemetry?.flight_path,
               },
               nodes_telemetry: snap.nodes.map((n: any) => {
@@ -3699,7 +3700,7 @@ export function initScientificScopesAndTimelineController(ctx: AppContext): void
               ? {
                   pos_x: histSnap.acn.posX,
                   pos_y: histSnap.acn.posY,
-                  heading_deg: (((histSnap.acn.headingRad * 180) / Math.PI) % 360 + 360) % 360,
+                  heading_deg: headingRadToNavDeg(histSnap.acn.headingRad),
                   altitude_msl_m: histSnap.acn.altitudeMslM,
                 }
               : null

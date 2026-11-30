@@ -21,9 +21,11 @@ export interface SoldierCompassNodeTelemetry {
 }
 
 export interface SoldierCompassFrameTelemetry {
+  readonly acn_heading_deg?: number;
   readonly acn_telemetry?: {
     readonly pos_x?: number;
     readonly pos_y?: number;
+    readonly heading_rad?: number;
   };
   readonly jammer_enabled?: boolean;
   readonly jammer_pos_enu?: [number, number, number] | readonly [number, number, number];
@@ -134,7 +136,7 @@ export function resolveSoldierAiNotificationBanner(
     };
   }
 
-  if (blackoutSec !== null && blackoutSec !== undefined && blackoutSec <= 15.0) {
+  if (typeof blackoutSec === 'number' && Number.isFinite(blackoutSec) && blackoutSec >= 0 && blackoutSec <= 15.0 && !isOutage) {
     return {
       background: '#1d1216',
       borderColor: colErr,
@@ -335,14 +337,24 @@ export function drawSoldierCompassScope(
     ctx.strokeStyle = colCmd;
     ctx.fillStyle = palette.panelBg;
     ctx.lineWidth = 1.5;
+    const acnHeadingDeg =
+      typeof frame.acn_heading_deg === 'number' && Number.isFinite(frame.acn_heading_deg)
+        ? frame.acn_heading_deg
+        : (typeof frame.acn_telemetry.heading_rad === 'number' && Number.isFinite(frame.acn_telemetry.heading_rad)
+            ? 90.0 - (frame.acn_telemetry.heading_rad * 180.0) / Math.PI
+            : 0.0);
+    ctx.save();
+    ctx.translate(ux, uy);
+    ctx.rotate((acnHeadingDeg * Math.PI) / 180.0);
     ctx.beginPath();
-    ctx.moveTo(ux, uy - 5);
-    ctx.lineTo(ux + 5, uy + 4);
-    ctx.lineTo(ux, uy + 1.5);
-    ctx.lineTo(ux - 5, uy + 4);
+    ctx.moveTo(0, -5);
+    ctx.lineTo(5, 4);
+    ctx.lineTo(0, 1.5);
+    ctx.lineTo(-5, 4);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
+    ctx.restore();
 
     ctx.fillStyle = colCmd;
     ctx.font = '700 10px monospace';

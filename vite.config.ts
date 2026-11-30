@@ -12,12 +12,14 @@ export default defineConfig({
     port: Number(process.env.PORT) || 3000,
     open: false,
     host: "0.0.0.0",
+    allowedHosts: true,
   },
 
   preview: {
     port: Number(process.env.PORT) || 3000,
     open: false,
     host: "0.0.0.0",
+    allowedHosts: true,
   },
 
   optimizeDeps: {

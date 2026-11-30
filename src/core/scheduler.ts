@@ -601,7 +601,7 @@ export class LegacyStaticScheduler extends DropTrackingScheduler {
         if (bucket.length === 0) continue;
 
         const secK = bucket.length;
-        const secTauSlot = (tUlAvailable - secK * this.config.guardIntervalS) / secK;
+        const secTauSlot = Math.max(0.0, (tUlAvailable - secK * this.config.guardIntervalS) / secK);
         let secUsedTimeS = 0.0;
         let secSlotStartS = currentSimTimeS + this.config.ctrlDurationS + tDl;
         let secBitsTx = 0;
@@ -638,10 +638,16 @@ export class LegacyStaticScheduler extends DropTrackingScheduler {
             videoBytes = tally.videoBytes;
             photoBytes = tally.photoBytes;
 
-            totalPayloadBitsDequeued += bitsServed;
-            if (ls?.isOutage || !ls || ls.bitrateBps <= 0 || ls.cqiDecodeFailure) {
+            const isGeometricOutage = Boolean(ls?.isOutage || !ls || ls.bitrateBps <= 0);
+            const isCqiFail = !isGeometricOutage && isCqiDecodeFailurePlan(ls, effSnr);
+            if (isGeometricOutage) {
+              totalPayloadBitsDequeued += bitsServed;
               totalBitsWasted += bitsServed;
+            } else if (isCqiFail) {
+              totalBitsWasted += bitsServed;
+              node.queue.requeueForHarq(served);
             } else {
+              totalPayloadBitsDequeued += bitsServed;
               totalBitsTx += bitsServed;
               secBitsTx += bitsServed;
             }
@@ -746,7 +752,7 @@ export class LegacyStaticScheduler extends DropTrackingScheduler {
       };
     }
 
-    const tauSlot = (tUlAvailable - K * this.config.guardIntervalS) / K;
+    const tauSlot = Math.max(0.0, (tUlAvailable - K * this.config.guardIntervalS) / K);
 
     const allocations: SlotAllocation[] = [];
     let totalBitsTx = 0;
@@ -816,10 +822,16 @@ export class LegacyStaticScheduler extends DropTrackingScheduler {
         videoBytes = tally.videoBytes;
         photoBytes = tally.photoBytes;
 
-        totalPayloadBitsDequeued += bitsServed;
-        if (ls?.isOutage || !ls || ls.bitrateBps <= 0 || ls.cqiDecodeFailure) {
+        const isGeometricOutage = Boolean(ls?.isOutage || !ls || ls.bitrateBps <= 0);
+        const isCqiFail = !isGeometricOutage && isCqiDecodeFailurePlan(ls, effSnr);
+        if (isGeometricOutage) {
+          totalPayloadBitsDequeued += bitsServed;
           totalBitsWasted += bitsServed;
+        } else if (isCqiFail) {
+          totalBitsWasted += bitsServed;
+          node.queue.requeueForHarq(served);
         } else {
+          totalPayloadBitsDequeued += bitsServed;
           totalBitsTx += bitsServed;
         }
       }
@@ -913,15 +925,23 @@ export class TerrainAwareDynamicScheduler extends DropTrackingScheduler {
     candidateNodes: readonly GroundNodeTrafficSubsystem[],
     getLink: (id: number) => LinkStatus | undefined,
     getPred: (id: number) => PredictiveState | undefined,
-    currentSimTimeS: number
+    currentSimTimeS: number,
+    macFeedbackOptions?: SchedulerMacFeedbackOptions
   ): Array<{ psi: number; node: GroundNodeTrafficSubsystem; phiEvac: number }> {
+    const readScale = (mapOrObj: ReadonlyMap<number, number> | Record<number, number> | undefined, id: number): number => {
+      if (!mapOrObj) return 1.0;
+      const val = mapOrObj instanceof Map ? mapOrObj.get(id) : (mapOrObj as Record<number, number>)[id];
+      return Number.isFinite(val) ? Math.max(0.0, Math.min(1.0, val!)) : 1.0;
+    };
     const candMeta = candidateNodes.map(node => {
       const nid = node.nodeId;
       const ls = getLink(nid);
       const ps = getPred(nid);
       const q = node.queue;
       const qTotalBits = q.getTotalBacklogBits();
-      const rInst = ls?.bitrateBps ?? 1e6;
+      const closedLoopScale = readScale(macFeedbackOptions?.nodeClosedLoopCapacityScale, nid);
+      const guardScale = readScale(macFeedbackOptions?.nodeGuardScale, nid);
+      const rInst = (ls?.bitrateBps ?? 1e6) * closedLoopScale * guardScale;
       const tauDrain = qTotalBits / Math.max(rInst, 1.0);
 
       let urgency = 0.0;
@@ -1230,10 +1250,7 @@ export class TerrainAwareDynamicScheduler extends DropTrackingScheduler {
             continue; // Depleted battery cannot transmit.
           }
 
-          if (
-            node.queue.getTotalBacklogBits() === 0 &&
-            ps?.currentState !== NodeTerrainState.PRE_OCCLUSION_FLUSH
-          ) {
+          if (node.queue.getTotalBacklogBits() <= 0) {
             continue;
           }
 
@@ -1241,7 +1258,7 @@ export class TerrainAwareDynamicScheduler extends DropTrackingScheduler {
         }
 
         // Step 2: Compute Lyapunov Composite Metric Psi_i with Imminent-Expiry Protection
-        const ranked = this.rankCandidateNodes(candidateNodes, getLink, getPred, currentSimTimeS);
+        const ranked = this.rankCandidateNodes(candidateNodes, getLink, getPred, currentSimTimeS, macFeedbackOptions);
 
         // Step 3: Work-Conserving Multi-Pass Slot Sizing for Sector k
         const candidatePlan: Array<{
@@ -1283,6 +1300,8 @@ export class TerrainAwareDynamicScheduler extends DropTrackingScheduler {
           let tauSlot: number;
           let isFlush = false;
 
+          const hasUrgentSafetyTraffic =
+            node.queue.getClassBacklogBytes(69) > 0 || node.queue.getClassBacklogBytes(65) > 0;
           const isPreFlush = (ps?.currentState === NodeTerrainState.PRE_OCCLUSION_FLUSH || ps?.imminentOcclusion === true || (Number.isFinite(ps?.timeToOcclusionS) && (ps?.timeToOcclusionS ?? 0) > 0 && (ps?.timeToOcclusionS ?? 0) <= 3.0));
           if (this.enablePredictiveLookahead && isPreFlush && phiEvac > 1.0) {
             tauSlot = Math.min(maxAvailSlot, Math.max(tauReq, this.config.minSlotDurationS));
@@ -1291,10 +1310,16 @@ export class TerrainAwareDynamicScheduler extends DropTrackingScheduler {
             // Tac-TAD unlocks up to 15.0 ms in Pass-1 to evacuate high-priority/backlogged traffic
             const maxSlot = Math.min(0.015, maxAvailSlot);
             tauSlot = Math.min(tauReq, maxSlot, maxAvailSlot);
+            if (hasUrgentSafetyTraffic && tauSlot < this.config.minSlotDurationS && maxSlot >= this.config.minSlotDurationS) {
+              tauSlot = this.config.minSlotDurationS;
+            }
           } else {
             // Reactive M-LWDF fair-share bound in Pass-1 (leftover airtime redistributed work-conservingly in Pass-2)
             const maxSlot = Math.min(maxReactiveSlot, maxAvailSlot);
             tauSlot = Math.min(tauReq, maxSlot, maxAvailSlot);
+            if (hasUrgentSafetyTraffic && tauSlot < this.config.minSlotDurationS && maxSlot >= this.config.minSlotDurationS) {
+              tauSlot = this.config.minSlotDurationS;
+            }
           }
 
           if (tauSlot < this.config.minSlotDurationS) continue;
@@ -1493,10 +1518,7 @@ export class TerrainAwareDynamicScheduler extends DropTrackingScheduler {
         continue; // Depleted battery cannot transmit.
       }
 
-      if (
-        node.queue.getTotalBacklogBits() === 0 &&
-        ps?.currentState !== NodeTerrainState.PRE_OCCLUSION_FLUSH
-      ) {
+      if (node.queue.getTotalBacklogBits() <= 0) {
         continue;
       }
 
@@ -1504,7 +1526,7 @@ export class TerrainAwareDynamicScheduler extends DropTrackingScheduler {
     }
 
     // Step 2: Compute Lyapunov Composite Metric Psi_i with Imminent-Expiry Protection
-    const ranked = this.rankCandidateNodes(candidateNodes, getLink, getPred, currentSimTimeS);
+    const ranked = this.rankCandidateNodes(candidateNodes, getLink, getPred, currentSimTimeS, macFeedbackOptions);
 
     // Step 3: Work-Conserving Multi-Pass Slot Sizing
     const candidatePlan: Array<{
@@ -1546,6 +1568,8 @@ export class TerrainAwareDynamicScheduler extends DropTrackingScheduler {
       let tauSlot: number;
       let isFlush = false;
 
+      const hasUrgentSafetyTraffic =
+        node.queue.getClassBacklogBytes(69) > 0 || node.queue.getClassBacklogBytes(65) > 0;
       const isPreFlush = (ps?.currentState === NodeTerrainState.PRE_OCCLUSION_FLUSH || ps?.imminentOcclusion === true || (Number.isFinite(ps?.timeToOcclusionS) && (ps?.timeToOcclusionS ?? 0) > 0 && (ps?.timeToOcclusionS ?? 0) <= 3.0));
       if (this.enablePredictiveLookahead && isPreFlush && phiEvac > 1.0) {
         tauSlot = Math.min(maxAvailSlot, Math.max(tauReq, this.config.minSlotDurationS));
@@ -1553,9 +1577,15 @@ export class TerrainAwareDynamicScheduler extends DropTrackingScheduler {
       } else if (this.enablePredictiveLookahead) {
         const maxSlot = Math.min(0.015, maxAvailSlot);
         tauSlot = Math.min(tauReq, maxSlot, maxAvailSlot);
+        if (hasUrgentSafetyTraffic && tauSlot < this.config.minSlotDurationS && maxSlot >= this.config.minSlotDurationS) {
+          tauSlot = this.config.minSlotDurationS;
+        }
       } else {
         const maxSlot = Math.min(maxReactiveSlot, maxAvailSlot);
         tauSlot = Math.min(tauReq, maxSlot, maxAvailSlot);
+        if (hasUrgentSafetyTraffic && tauSlot < this.config.minSlotDurationS && maxSlot >= this.config.minSlotDurationS) {
+          tauSlot = this.config.minSlotDurationS;
+        }
       }
 
       if (tauSlot < this.config.minSlotDurationS) continue;

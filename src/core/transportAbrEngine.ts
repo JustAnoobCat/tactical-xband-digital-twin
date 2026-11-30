@@ -392,6 +392,7 @@ export interface NodeTransportAbrStepParams {
   readonly queueFillRatio: number;
   readonly slantRangeM: number;
   readonly speedOfLight: number;
+  readonly tdmaFrameDurationMs?: number;
 }
 
 export interface NodeTransportAbrStepResult {
@@ -411,7 +412,9 @@ export function evaluateNodeTransportAbr(params: NodeTransportAbrStepParams): No
     isOutage: params.isOutage,
   });
 
-  const rttMs = Math.max(1.0, ((2.0 * Math.max(0, params.slantRangeM)) / params.speedOfLight) * 1000.0);
+  const propagationRttMs = ((2.0 * Math.max(0, params.slantRangeM)) / params.speedOfLight) * 1000.0;
+  const macSchedulingDelayMs = Number.isFinite(params.tdmaFrameDurationMs) ? Math.max(0.0, params.tdmaFrameDurationMs!) : 0.0;
+  const rttMs = Math.max(1.0, propagationRttMs + macSchedulingDelayMs);
   const hasLoss = params.isOutage || params.effectiveBler > 0.4 || params.queueFillRatio > 0.8;
   const acked = hasLoss ? 0 : 1;
   const lost = hasLoss ? 1 : 0;

@@ -283,6 +283,8 @@ describe('Compiled WASM Parity, 520-Tile HGT, Offline Packs, GeoTIFF, SpatialBuf
         });
       }
     }
+    // Warm up regex/clustering JIT before timed O(N) benchmark
+    clusterNeighbouringTiles(buildTileCatalog([{ name: 'N34E076.hgt', size: SRTM3_BYTE_LENGTH }]));
     const t0 = performance.now();
     const catalog = buildTileCatalog(files);
     const clusters = clusterNeighbouringTiles(catalog);

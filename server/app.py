@@ -383,6 +383,7 @@ class SimulationManager:
         self._rr = 0
         self._last_static = dict(_EMPTY_REPORT)
         self._last_tac = dict(_EMPTY_REPORT)
+        self._static_outage_pkts_lost = 0
 
         self._update_acn(0.0)
         for nid in range(NUM_NODES):
@@ -656,7 +657,11 @@ class SimulationManager:
                     if total_bytes > 0:
                         outage_pkts_lost += max(1, total_bytes // 300)
 
-        total_drops = int(report.packets_dropped_delay + report.packets_dropped_overflow) + outage_pkts_lost
+        if is_static and outage_pkts_lost > 0:
+            self._static_outage_pkts_lost += outage_pkts_lost
+
+        queue_drops = int(report.packets_dropped_delay + report.packets_dropped_overflow)
+        total_drops = queue_drops + (self._static_outage_pkts_lost if is_static else 0)
         return {
             "goodput_bits": _f(report.total_bits_transmitted),
             "wasted_bits": _f(report.total_bits_wasted_on_outage),
@@ -936,6 +941,7 @@ class SimulationManager:
                 "pos_x": _f(px, 0.0, 1), "pos_y": _f(py, 0.0, 1), "pos_z": _f(pz, 0.0, 1),
                 "vel_x": _f(vx, 0.0, 2), "vel_y": _f(vy, 0.0, 2),
                 "heading_rad": _f(math.atan2(vy, vx), 0.0, 4),
+                "heading_deg": _f((math.degrees(math.atan2(vx, vy)) % 360.0), 0.0, 2),
                 "coverage_radius_m": _f(self.flight_cfg.coverage_radius_km * 1000.0, 35000.0, 1),
                 "coverage_radius_km": _f(self.flight_cfg.coverage_radius_km, 35.0, 1),
                 "flight_path": self.compute_flight_path(64),

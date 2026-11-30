@@ -240,10 +240,16 @@ fn compute_terrain_knife_edge_loss_db(
     d2_m: f64,
     wavelength_m: f64,
 ) -> f64 {
+    if d1_m <= 0.0 || d2_m <= 0.0 || wavelength_m <= 0.0 {
+        return 0.0;
+    }
     let nu = h_penetration_m * ((2.0 / wavelength_m) * (1.0 / d1_m + 1.0 / d2_m)).sqrt();
+    if nu <= -0.78 {
+        return 0.0;
+    }
     let vm = nu - 0.1;
     let arg = (vm * vm + 1.0).sqrt() + vm;
-    6.9 + 20.0 * arg.max(1e-9).log10()
+    (6.9 + 20.0 * arg.max(1e-9).log10()).max(0.0)
 }
 
 #[inline]
@@ -648,7 +654,13 @@ pub fn evaluate_ray_diffraction(
                 min_ratio = h_clear / r1;
                 max_v = (-h_clear) * ((2.0 / wavelength_m) * (1.0 / d1 + 1.0 / d2)).sqrt();
             } else {
-                let mut d1 = step;
+                let estimated_samples = (d3d / step).ceil() as usize;
+                let eff_step = if estimated_samples + 2 >= MAX_RAY_PROFILE_SAMPLES {
+                    d3d / ((MAX_RAY_PROFILE_SAMPLES - 3) as f64)
+                } else {
+                    step
+                };
+                let mut d1 = eff_step;
                 while d1 < d3d && buf.distances_m.len() + 1 < MAX_RAY_PROFILE_SAMPLES {
                     let d2 = d3d - d1;
                     let frac = d1 / d3d;
@@ -691,7 +703,7 @@ pub fn evaluate_ray_diffraction(
                     if nu > max_v {
                         max_v = nu;
                     }
-                    d1 += step;
+                    d1 += eff_step;
                 }
             }
 
@@ -943,7 +955,8 @@ pub fn evaluate_ray_diffraction(
         diffraction_loss_db = 0.0;
         is_los = true;
     } else if min_clearance_ratio > 0.0 {
-        diffraction_loss_db = 6.0 * (1.0 - min_clearance_ratio / 0.6) + curvature_loss_db;
+        let j0_db = itu_knife_edge_loss_db(0.0);
+        diffraction_loss_db = j0_db * (1.0 - min_clearance_ratio / 0.6) + curvature_loss_db;
         is_los = true;
     } else {
         is_los = false;

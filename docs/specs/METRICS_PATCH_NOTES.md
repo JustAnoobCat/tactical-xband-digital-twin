@@ -32,4 +32,5 @@
 - Tac-TAD's zero outage-waste metric means it does not dequeue payload while a link is marked unusable. It does not mean zero unused airtime or zero RF energy waste.
 - Scheduled airtime includes each allocation's guard interval. Unused airtime is available uplink time minus scheduled airtime.
 - The original 10-seed, 5,000-frame result was produced before this patch and must be rerun to report corrected metrics.
-- No Python/TypeScript parity claim is made.
+- Post-audit parity pass synchronized C0 grazing continuity (`TerrainEngine` & Rust DEM ray-march), `T(m,n)` rounded-crest curvature (`TerrainEngine`, `viewshed.rs`, and Python `core/`), HARQ/non-negative TDMA slot accounting, and CW-from-North vs. East-CCW heading transformations across radar, map, EUD compass, and 3D renderers.
+

@@ -18,6 +18,7 @@ import type {
 } from '../core/hgtMosaic.ts';
 import { inferPackKind } from '../core/offlineMissionPackStore.ts';
 import type { OfflineMissionPackKind } from '../core/offlineMissionPackStore.ts';
+import { escapeHtml } from '../ui/domSafety.ts';
 import { BIOME_DEM_METADATA, REAL_LADAKH_DEM_METADATA } from '../core/terrain.ts';
 import type { DemGeographicMetadata } from '../core/terrain.ts';
 import { parseGeoTiffDem } from '../core/militaryGisEngine.ts';
@@ -721,14 +722,14 @@ export function initTerrainUploadController(ctx: AppContext): void {
         <span style="color:#96928a;font-family:monospace">${mosaic.rasterWidth}×${mosaic.rasterHeight} px</span>
       </div>
       <div style="font-family:monospace;font-size:11px;background:#111316;padding:6px 8px;border-radius:4px;border:1px solid #2e3440;margin-bottom:8px;word-break:break-all">
-        ${patch.tiles.map(t => `<span style="color:#52b788;display:inline-block;margin-right:6px">[OK] ${t.tileName}</span>`).join('')}
+        ${patch.tiles.map(t => `<span style="color:#52b788;display:inline-block;margin-right:6px">[OK] ${escapeHtml(t.tileName)}</span>`).join('')}
       </div>
     `;
 
     if (missingCount > 0) {
       patchInfo += `
         <div style="color:#e9c46a;font-size:11px;margin-bottom:8px">
-          [WARN] Missing in bounding patch: ${patch.missingNeighbourNames.join(', ')} (unmapped void filled with NaN)
+          [WARN] Missing in bounding patch: ${patch.missingNeighbourNames.map(n => escapeHtml(n)).join(', ')} (unmapped void filled with NaN)
         </div>
       `;
     }
